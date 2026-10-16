@@ -141,7 +141,19 @@ def page(sc: kit.Screen) -> str:
 
     判层顺序要紧: 「恭喜获得」是全屏暗幕会把底下标志压掉, 用 claim_btn 命中且
     qa_dtitle 不命中来认它; 二次确认弹窗只盖中间、标题栏还在, 必须先于详情页判。
+
+    ⚠ 2026-10-16 提速（用户: 优化 ≥3s 的步骤）: 列表/背包两页占**绝大多数**轮次,
+      旧版每次都把 10 个模板全查一遍（实测一轮 ~3~5s, 一次实跑里 page() 被调
+      ~40 次）。现**先快筛这两页**。真帧离线校准（shots/ 里 4 张列表页帧 +
+      2 张详情页帧）: 列表帧 qa_title **0.954**、详情帧 0 命中 → 快筛不会误判;
+      同时先查一次 claim_btn, 兜住「结算页压暗幕但列表标题仍可辨」的极端情形。
     """
+    # 快筛: 列表页（高频）—— 结算页有全屏暗幕, 所以额外要求 claim_btn 不在场
+    if sc.find("qa_title") is not None and sc.find("claim_btn", th=TH_CLAIM) is None:
+        return LIST
+    # 快筛: 背包页（次高频）
+    if sc.find("qa_entry", th=TH_ENTRY) is not None or sc.find("bag_title") is not None:
+        return BAG
     st = sc.look("claim_btn", "qa_confirm", "qa_mtitle", "qa_dtitle", "qa_title",
                  "qa_entry", "bag_title", "wh_title", "warehouse_btn", "stage_btn")
     if _hit(st, "claim_btn", TH_CLAIM) and not _hit(st, "qa_dtitle"):

@@ -381,7 +381,7 @@ class Screen:
                 return st[n], n
         return None, None
 
-    def wait(self, name: str, timeout: float, interval: float = 1.0, th: float | None = None):
+    def wait(self, name: str, timeout: float, interval: float = 0.35, th: float | None = None):
         """等模板出现；超时返回 None。dry 不点击 → 不会跳页，只查一次。"""
         end = now() + timeout
         while True:
@@ -394,7 +394,7 @@ class Screen:
                 return None
             time.sleep(interval)
 
-    def wait_gone(self, name: str, timeout: float, interval: float = 1.0):
+    def wait_gone(self, name: str, timeout: float, interval: float = 0.35):
         """等模板消失；返回是否消失。dry 不点击 → 只查一次。"""
         end = now() + timeout
         while True:
@@ -453,12 +453,16 @@ class Screen:
         bx, by, bw, bh = _bot.ref_rect_to_client(x, y, w, h, self.w, self.h)
         return (self.grab() if img is None else img)[by:by + bh, bx:bx + bw]
 
-    def tap(self, name: str, *, th: float | None = None, wait: float = 1.6,
+    def tap(self, name: str, *, th: float | None = None, wait: float = 0.9,
             tries: int = 3, label: str | None = None) -> bool:
         """找模板 → 点 → 等页面反应；找不到就短暂重试（0.6s 一探）。
 
         重试是给「点吞」「动画未稳」用的；wait 是点完等下页的时间。
         返回是否点到（用例里的 tap/tap_xy 都收在这里，别再各写一份重试循环）。
+
+        ⚠ 2026-10-16 提速: wait 1.6→0.9s。一次实跑(sadv_20261016-143144.log)里
+          "点击 → 当前页面"的间隔普遍 7~8s, 其中固定 sleep 占大头; 而页面切换
+          动画实测 <0.6s 就已稳(后续 page() 会重试判层)。
         """
         for _ in range(max(1, tries)):
             hit = self.find(name, th)
@@ -505,7 +509,7 @@ class Screen:
         return hits
 
     def drag_up(self, x: int | None = None, y_from: int = 1150, y_to: int = 650,
-                steps: int = 15, hold: float = 0.25, settle: float = 1.8) -> None:
+                steps: int = 10, hold: float = 0.15, settle: float = 1.0) -> None:
         """拟人分段上拖（把被遮挡的内容露出来）。dry 只登记计划。
 
         x 是客户区坐标(None = 窗口中心)；y_from/y_to 是**基准坐标**(当年在 845x1521 下标定)，
@@ -618,11 +622,11 @@ def dismiss_group_popup(sc: Screen) -> bool:
     if sc.find(GROUP_POPUP_JOIN, 0.93) is None or sc.find(GROUP_POPUP_X, 0.93) is None:
         return False
     sc.click(sc.find(GROUP_POPUP_X, 0.93), "关闭「无尽限时小组赛」弹窗(稍后参与)")
-    time.sleep(1.6)
+    time.sleep(0.8)
     return True
 
 
-def goto_home(sc: Screen, *, tries: int = 5, wait: float = 1.2) -> bool:
+def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
     """尽力回首页：点通用返回键，直到首页标志出现。dry 模式只记录。
 
     2026-10-10 补 nav_home 回退: 寻宝 hub 等页**没有** ral_back(只有「回首页」直达键)
