@@ -168,17 +168,29 @@ def wx_circle_page(wx) -> bool:
 
     选中态再点一次无副作用（页签不会切走）, 所以**无条件点一次**比判状态更稳 ——
     页签选中/未选中的字色不同, 判态得多养一个模板, 收益不划算。
+
+    ⚠ 2026-10-17: 改为**点击可重试**(见下方)。只点一次 + 干等, 遇到客户端吞点击
+       就会白等 21s 且任务全 0。
     """
-    wx.click_at(*TAB_CIRCLE_WX, "游戏圈页签")
-    kit.nap(1.8)
-    # 先滚回 feed 顶部: 上一轮可能把 feed 停在半路, 而**已赞的图标会变红** ——
-    # 灰空心的 wx_like 就一个都匹配不到, 会把「feed 已加载」误判成「没加载」。
-    _wheel(wx, 12, pause=1.2)
-    for _ in range(5):
-        # 评论图标不会因点赞变色, 拿它当备用判据（任一命中即认为 feed 已就绪）
-        if wx.find("wx_like", TH_WX) or wx.find("wx_comment", TH_WX):
-            return True
-        kit.nap(1.4)
+    # ⚠ 2026-10-17 实跑(logs/wx_20261017-013419.log / 留证 _wx_cr_circle_fail.png):
+    #   那一次**页签点击没生效** —— 整屏留证仍停在「游戏介绍」页(选中态下划线还在),
+    #   feed 判据连续 5 次落空 → 游戏圈任务全 0 → 「游戏圈页领取 0 个」。
+    #   对照 10-16 的留证(能正常进游戏圈页、礼包显示"已领取")可知: 坐标没问题
+    #   (代码 (268,172) 与该帧文字中心 (267,172) 完全重合), 是偶发的吞点击/页面卡住。
+    #   旧版点一次后**只等不重试**(21s 全白等); 现在每轮检测失败就重新点一次页签,
+    #   最多 3 轮, 仍失败才留证收手。
+    for rnd in range(3):
+        wx.click_at(*TAB_CIRCLE_WX, "游戏圈页签" if rnd == 0 else f"游戏圈页签(重试{rnd})")
+        kit.nap(1.8)
+        # 先滚回 feed 顶部: 上一轮可能把 feed 停在半路, 而**已赞的图标会变红** ——
+        # 灰空心的 wx_like 就一个都匹配不到, 会把「feed 已加载」误判成「没加载」。
+        _wheel(wx, 12 if rnd == 0 else 5, pause=1.2)
+        for _ in range(3):
+            # 评论图标不会因点赞变色, 拿它当备用判据（任一命中即认为 feed 已就绪）
+            if wx.find("wx_like", TH_WX) or wx.find("wx_comment", TH_WX):
+                return True
+            kit.nap(1.4)
+        kit.log(f"⚠ 第 {rnd + 1} 轮仍未见 feed(页签可能没切过去) → 重新点页签再试")
     wx.shot("cr_circle_fail")
     return False
 
