@@ -197,27 +197,29 @@ def go_ready(sc: kit.Screen, img=None) -> float:
 
 
 def white_cols(sc: kit.Screen, img) -> list[int]:
-    """详情页**默认态**「白色品质」材料槽列 —— **整格**判: 灰白像素(mn>140 且极差<60)占比
-    达 WHITE_MIN。
+    """详情页**默认态**「白色品质」材料槽列 —— 看**数字牌底色**（与 qa.tile_green 同一带）。
 
-    ⚠ 2026-10-16 用户实跑暴露(日志 sadv_20261016-133320.log 13:33:51 段):
-      旧判据取「数字牌中段 pill = t[h-16:h-2, 18:74]」+ mn>150 & 极差<45 & frac>=0.5,
-      但 tile_rect 的格子实测在**上方 ~23px**(真帧: 格子客户区 y 523~597, 而 rect 是
-      546~625) → pill 整条带落在**格子外的深色底**上 → 真有白材料的 col0 只算出 0.05,
-      一路判「无绿/白材料」→ 刚进详情页就「收手」→ 白品质 S 装永远升不了。
-      现改**整格**判 + 放宽到 mn>140/极差<60。真帧标定(详情页截图):
-        白材料槽 col0 = 0.153; 三个空槽 = 0.000 / 0.000 / 0.000 → 阈值 0.08 余量充分。
+    ⚠ 2026-10-16 用户实跑三个问题都出在这个判据上(日志 sadv_20261016-141414.log +
+      留证 _sadv_nomaterial_detail.png / _sadv_fail_refine_s.png)。真帧标定(同一 pill 带):
+        有白料(数字牌底灰白、数字「1」) pill 灰白 **0.93**
+        无料(数字牌底深蓝、数字「0」)     pill 灰白 **0.43** → 阈值 0.65 分得开;
+      而旧「**整格**灰白占比」在无料帧只有 0.06~0.15(受装备图标银白/数字笔画干扰) →
+      要么误判「有白料」(清零后加不回、卡死在数量 0 的面板上)、
+      要么误判「无料」(列表页明明有料，进详情页却立即收手)。
     """
+    im = sc.grab() if img is None else img
     out = []
     for col in range(4):
         x0, y0, w, h = _bot.ref_rect_to_client(*qa.tile_rect(col), sc.w, sc.h)
-        t = (sc.grab() if img is None else img)[y0:y0 + h, x0:x0 + w]
+        t = im[y0:y0 + h, x0:x0 + w]
         if t.size == 0:
             continue
-        mn = np.min(t.astype(int), axis=2)
-        mx = np.max(t.astype(int), axis=2)
-        frac = float(((mn > 140) & (mx - mn < 60)).mean())
-        if frac >= WHITE_MIN:
+        pill = t[h - 16:h - 2, 18:74].astype(int)
+        mn, mx = pill.min(axis=2), pill.max(axis=2)
+        b, r = pill[:, :, 0], pill[:, :, 2]
+        gray = float(((mx - mn) < 40).mean())
+        blue = float((b - r > 50).mean())
+        if gray >= 0.65 and blue < 0.35:
             out.append(col)
     return out
 
@@ -317,6 +319,15 @@ def refine_row_s(sc: kit.Screen) -> int:
             qa._tap(sc, "qa_ok", "确定(收手前关掉数量面板)")
             return done
         sc.click_base(qa.SLOT_X[gi], qa.Y_PLUS, f"{kind}槽(+1)第{gi + 1}列")
+        # ⚠ 2026-10-16 用户实跑: 该行其实**没有白/绿料可选**时, 全槽清零后「+」点了也加不回
+        #   (真帧 _sadv_fail_refine_s.png: 面板里数量还是 0, 右侧「确定」是黄的但点了不关面板)
+        #   → 后续「选择经验 / 自动选择」全部落空 → 卡死。现在点完 +1 **复核该槽读数**,
+        #   没加回来就立刻收手(绝不带着 0 继续往下点), 由上层关掉整页。
+        got = qa.panel_count(sc, gi, sc.grab())
+        if got is None or got < 1:
+            log(f"⚠ {kind}槽第 {gi + 1} 列「+1」未生效(读数 {got}) → 本行没有可用材料, 收手")
+            sc.shot("plus_failed", force=True)
+            return done
         if not qa._tap(sc, "qa_ok", "确定(数量面板)"):
             return -1
         if not qa._tap(sc, "qa_pickexp", "选择经验"):

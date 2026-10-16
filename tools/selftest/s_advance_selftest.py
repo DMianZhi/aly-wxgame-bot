@@ -51,6 +51,16 @@ def _case_detail(rp):
     return (g, w) == ([], [0]), f"详情页 quality_cols=(绿{g}, 白{w}) 期望=(绿[], 白[0])"
 
 
+def _case_detail2(expect_w, label, frame):
+    """详情页「白槽」判据在**无料/有料**两帧上的分辨(2026-10-16 用户实跑暴露:
+    旧「整格灰白占比」在无料帧也有 0.06~0.15 → 误判有料 → 清零后加不回 → 卡死在数量 0 的面板)。"""
+    def fn(rp):
+        img = rp.imgs[0]
+        g, w = sa.quality_cols(_Sc(img), img)
+        return w == expect_w, f"{label}: 白槽={w} 期望={expect_w}"
+    return fn
+
+
 def _case_go(expect: bool, label: str):
     """详情页「快速进阶」黄键在场性(2026-10-16: 灰键=「当前指定消耗的装备已无法进阶」)。"""
     def fn(rp):
@@ -78,6 +88,12 @@ if __name__ == "__main__":
                [(f"页签「{lb}」{note}", [fr], _case(ex, lb))
                 for lb, fr, ex, note in TABS]
                + [("详情页第 1 槽白材料判识", ["_sadv_user_detail.png"], _case_detail),
+                  ("详情页白槽·有白料帧(数字牌底灰白)", ["_sadv_user_detail.png"],
+                   _case_detail2([0], "用户详情页", "_sadv_user_detail.png")),
+                  ("详情页白槽·无料帧(数字牌底深蓝, 数量 0)", ["_sadv_fail_refine_s.png"],
+                   _case_detail2([], "失败现场", "_sadv_fail_refine_s.png")),
+                  ("详情页白槽·列表有料却被旧判据白退的留证帧", ["_sadv_nomaterial_detail.png"],
+                   _case_detail2([1], "判无料留证", "_sadv_nomaterial_detail.png")),
                   ("详情页「快速进阶」黄键在场→受得进阶", ["_sadv_user_detail.png"],
                    _case_go(True, "黄键源图")),
                   ("详情页灰键→判不可进阶(提前收手)", ["_sadv_user_detail2.png"],
