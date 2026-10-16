@@ -322,8 +322,7 @@ def run(sc, args) -> bool:
     #   单看日志只能看到"点赞=已完成", 到底面板真写着已完成还是判据误判, 得看图。
     #   (实测: 凌晨 1 点多连跑两次都是"点赞=已完成" —— 游戏圈点赞任务的刷新时间
     #    明显晚于 00:00, 那会儿还是前一天的状态。)
-    if not need_like or not need_cmt:
-        sc.shot("cr_panel_state")
+    sc.shot("cr_panel_state")      # 无条件留证: 每次跑都能核对面板真状态
 
     if (need_like or need_cmt) and not args.extra.get("skip_wx"):
         if not do_wechat(sc, like=need_like, comment=need_cmt,

@@ -8,7 +8,7 @@
     daily     28 个每日用例   tools/cases/     —— 一个用例一个文件，失败不互相影响
     crop      18 个裁剪工具   tools/crop/      —— 改坐标/加模板后重跑即可整页重裁
     selftest  28 个测试       tools/selftest/  —— 27 份离线回放自检 + 冒烟
-    maint      9 个维护工具   tools/maint/     —— 运行期辅助/体检/文档生成
+    maint     10 个维护工具   tools/maint/     —— 运行期辅助/体检/文档生成
 
 字段
     quota  每日额度（"-" 表示不限或非每日）
@@ -448,7 +448,7 @@ SELFTESTS = [
        note="配置/合成匹配/窗口枚举/点击 dry-run/注册表与脚本一致性"),
 ]
 
-# --------------------------------------------------------------- 维护工具（9）
+# -------------------------------------------------------------- 维护工具（10）
 MAINT_TOOLS = [
     _e("capture_fixtures", "夹具重采", MAINT, flags="--case=<配方> | --list",
        note="重修被删的 shots/ 真帧夹具: **先把客户区改成夹具原始像素尺寸**(自检期望坐标是按 "
@@ -465,6 +465,9 @@ MAINT_TOOLS = [
        note="导航到面板后只读判据+取样, **绝不点材料/扫荡/超限挑战**; "
             "sweep_stage=读 4 个材料计数并报真最少(验 --material=auto); "
             "boss_hyper=沿右箭头扫掠报「已击败/超限125%」出击前提"),
+    _e("probe_panel", "社区奖励面板探针", MAINT, flags="-",
+       note="零消耗: 只读当前画面判「点赞/评论」两行是「前往」还是「已完成」+ 留证, "
+            "**不点击**; 手动打开社区奖励面板后跑, 用于核对 row_state 判据"),
     _e("docs", "文档清单生成", MAINT, flags="--check",
        note="按 wb/registry.py 重写 README 的用例清单/结构树（--check 只校验同步）"),
     _e("build_digits", "重建机友加成小字模板", MAINT, flags="--shot x.png --truth ... --skip 930 --dry",

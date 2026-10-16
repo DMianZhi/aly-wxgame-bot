@@ -161,7 +161,7 @@ uv run python tools/cases/void_rift.py --json 2>/dev/null # 只要结果，丢�
 | 27 | 兑换码离线自检 | `uv run python tools/selftest/redeem_code_selftest.py` | - | `--dry` | 9 用例（6 张 826x1503 真帧：兑换码弹窗/输入文字弹窗/恭喜获得/无效兑换码/无法重复/首页）：成功路径(输入框→完成→兑换→领取) ＋失败文案①(「无效兑换码」→确认) ＋失败文案②(「无法重复使用同一个兑换码」→确认) ＋残层清理(开局带残留弹层→先清再走) ＋多码连跑不中断(成功/失败/成功, 计数 2) ＋收尾顺序(弹窗X→面板X) ＋dry 零点击零写盘 ＋解析(剪贴板原文带「兑换码」标记 / --codes 直传纯列表 / 去重) ＋并发锁；⚠ 打字+切输入法为真实副作用 → 自检全部打桩(stub clear_text/type_text/ime_english)；⚠ 弹层是半透明遮罩，底下 stage_btn 照样命中(0.971 vs 0.996) → 不能用它判已回首页 |
 | 28 | 冒烟测试 | `uv run python tools/selftest/smoke.py` | - | `-` | 配置/合成匹配/窗口枚举/点击 dry-run/注册表与脚本一致性 |
 
-### 维护工具（`tools/maint/`，9 个）
+### 维护工具（`tools/maint/`，10 个）
 
 | # | 用途 | 脚本 | 每日额度 | 开关 | 要点 |
 |---|---|---|---|---|---|
@@ -170,10 +170,11 @@ uv run python tools/cases/void_rift.py --json 2>/dev/null # 只要结果，丢�
 | 3 | 局内监控 | `uv run python tools/maint/battle_watch.py` | - | `--dry` | 战斗拖拽 + 血量监控（阵亡前留证） |
 | 4 | 弹窗压制 | `uv run python tools/maint/close_popup.py` | - | `-` | 识别并关掉挡路弹窗 |
 | 5 | 零消耗实况探针 | `uv run python tools/maint/probe_live.py` | - | `--case=sweep_stage\|boss_hyper [--station=装甲 --switch=5]` | 导航到面板后只读判据+取样, **绝不点材料/扫荡/超限挑战**; sweep_stage=读 4 个材料计数并报真最少(验 --material=auto); boss_hyper=沿右箭头扫掠报「已击败/超限125%」出击前提 |
-| 6 | 文档清单生成 | `uv run python tools/maint/docs.py` | - | `--check` | 按 wb/registry.py 重写 README 的用例清单/结构树（--check 只校验同步） |
-| 7 | 重建机友加成小字模板 | `uv run python tools/maint/build_digits.py` | - | `--shot x.png --truth ... --skip 930 --dry` | 源: 选择机友页 5 行战力真值；**高亮行必须 --skip**（配色不同会污染模板）；源数据无 3 → templates/digits 缺 dg3，未补（乱补会把 7/8/9 读成 3，是危险方向） |
-| 8 | 重建战内得分数字模板 | `uv run python tools/maint/build_bscore_digits.py` | - | `--add shots/x.png=5012345 --dry` | 战内青蓝粗体是**独立字体**，不能拿 tools/maint/build_digits.py（机友小字）那套凑；现有源帧只覆盖 {0,1,2,3,4,6,9}, 缺 {5,7,8} |
-| 9 | 重建扫荡材料计数数字模板 | `uv run python tools/maint/build_mcount_digits.py` | - | `-` | 数据源=wb/mcount.GOLDEN 的 5 帧真值条带（60 字形，覆盖 0..9）；金底描边数字是**第 4 套独立字形**（与 digits/bdigits/idigits 都不同源，跨源最佳仅 0.81）；每数字存多模板取最大分（单 medoid 会把 289 读成 283）；跑完 uv run python wb/mcount.py --selftest 零消耗自证 |
+| 6 | 社区奖励面板探针 | `uv run python tools/maint/probe_panel.py` | - | `-` | 零消耗: 只读当前画面判「点赞/评论」两行是「前往」还是「已完成」+ 留证, **不点击**; 手动打开社区奖励面板后跑, 用于核对 row_state 判据 |
+| 7 | 文档清单生成 | `uv run python tools/maint/docs.py` | - | `--check` | 按 wb/registry.py 重写 README 的用例清单/结构树（--check 只校验同步） |
+| 8 | 重建机友加成小字模板 | `uv run python tools/maint/build_digits.py` | - | `--shot x.png --truth ... --skip 930 --dry` | 源: 选择机友页 5 行战力真值；**高亮行必须 --skip**（配色不同会污染模板）；源数据无 3 → templates/digits 缺 dg3，未补（乱补会把 7/8/9 读成 3，是危险方向） |
+| 9 | 重建战内得分数字模板 | `uv run python tools/maint/build_bscore_digits.py` | - | `--add shots/x.png=5012345 --dry` | 战内青蓝粗体是**独立字体**，不能拿 tools/maint/build_digits.py（机友小字）那套凑；现有源帧只覆盖 {0,1,2,3,4,6,9}, 缺 {5,7,8} |
+| 10 | 重建扫荡材料计数数字模板 | `uv run python tools/maint/build_mcount_digits.py` | - | `-` | 数据源=wb/mcount.GOLDEN 的 5 帧真值条带（60 字形，覆盖 0..9）；金底描边数字是**第 4 套独立字形**（与 digits/bdigits/idigits 都不同源，跨源最佳仅 0.81）；每数字存多模板取最大分（单 medoid 会把 289 读成 283）；跑完 uv run python wb/mcount.py --selftest 零消耗自证 |
 <!-- END:CASES -->
 
 ## 窗口自适应（窗口尺寸变了怎么办）
@@ -474,7 +475,7 @@ wb/croplab.py      模板裁剪/校验共享库（先校验后落盘）
 tools/cases/       28 个每日用例: free_stamina, free_sweep, free_gift, free_explore, redeem_code, sweep_stage, boss_mode, boss_hyper, void_rift, meteor_trap, laser_maze, missile_hunt, free_treasure, free_turn, free_star, free_rally, guild_donate, guild_boss, clear_stamina, clear_bag, quick_advance, friend_stamina, s_advance, star_supply, endless_world, claim_activity, claim_reward, community_reward
 tools/crop/        18 个模板裁剪工具: crop_quickadv, crop_sadv, crop_adgiveup, crop_rdhome, crop_home, crop_stage, crop_boss, crop_boss_flash, crop_hyper, crop_hyper125, crop_rift, crop_treasure, crop_turn, crop_exchange, crop_guild, crop_guildboss, crop_rally, crop_star
 tools/selftest/    28 个测试: free_turn_selftest, free_star_selftest, free_treasure_selftest, ad_text_selftest, ad_close_selftest, free_stamina_selftest, free_rally_selftest, boss_hyper_selftest, boss_mode_selftest, guild_donate_selftest, quick_advance_selftest, guild_boss_selftest, sweep_stage_selftest, clear_stamina_selftest, endless_world_selftest, friend_stamina_selftest, star_supply_selftest, geom_selftest, missile_hunt_selftest, void_rift_selftest, claim_activity_selftest, claim_reward_selftest, meteor_trap_selftest, s_advance_selftest, json_contract_selftest, wbtui_selftest, redeem_code_selftest, smoke
-tools/maint/       9 个维护工具: capture_fixtures, live_check, battle_watch, close_popup, probe_live, docs, build_digits, build_bscore_digits, build_mcount_digits
+tools/maint/       10 个维护工具: capture_fixtures, live_check, battle_watch, close_popup, probe_live, probe_panel, docs, build_digits, build_bscore_digits, build_mcount_digits
 templates/         按钮模板图（257 张，由 crop_* 用例与运行期裁剪产出）
 shots/             截图：snap_* 校准源、*_selftest 判层夹具、montage 预览、坐标 CSV
 ```
