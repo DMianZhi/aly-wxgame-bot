@@ -64,6 +64,14 @@ def open_case_log(prefix: str = "") -> Path:
     global _LOG_FH, _LOG_PATH
     if not _LOG_ENABLED:
         return Path()
+    # ⚠ 2026-10-17: **同一用例内已有打开的日志就复用**。
+    #   跨窗口用例(community_reward)会为微信窗口再建一个 Screen(prefix="wx_"),
+    #   它也会调本函数 —— 旧版在这里 close_case_log() 把游戏侧的日志**关掉换新建**,
+    #   于是同一次运行被拆成 cr_*.log(游戏侧) + wx_*.log(微信侧) 两个文件,
+    #   排查时必须拼两个文件才对得上时间线(实测踩到: 面板任务判定在 cr_ 里,
+    #   微信侧动作在 wx_ 里)。用例收尾的 close_case_log 仍会正常关闭。
+    if _LOG_FH is not None:
+        return _LOG_PATH or Path()
     close_case_log()
     try:
         d = APP_DIR / "logs"
