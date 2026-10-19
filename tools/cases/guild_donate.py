@@ -40,7 +40,14 @@ TH_NOCNT = 0.88      # 提示层「捐献次数不足」/绿「确认」键
 POPUP_WAIT = 4.5     # 点支付键后等「恭喜获得」/确认弹窗的最长秒数
                      # (2026-10-12 从 10s 收紧: 弹层动画实测 1~3s, 丢点击时
                      #  旧值每次白等满 10s 才重试 —— 3 次捐献多耗 ~20s)
-BACK_WAIT = 10.0     # 点领取后等回捐献页的最长秒数
+PAGE_WAIT = 18.0     # **页间切换**的等待上限(实测上限 13.5s + 余量)。2026-10-18 零消耗探针实测(758x1397 窗口):
+                     #   首页→战队页 13.1s / 捐献页→战队页 13.5s / 战队页→首页 11.0s
+                     #   (这次不是点击偏了 —— 探针里「战队入口」命中 (650,976) 0.982、
+                     #   「捐献」命中 (649,930) 0.963，点后页面都确实切了 ✓)
+                     #   ⚠ 切换期间画面是过渡帧 → state() 判 UNKNOWN，旧值 6.0s 恰好
+                     #   撞在过渡段里 → wait_state 返回 ? → `if st == UNKNOWN` 直接退场,
+                     #   日志就变成「→ ? / 未能进入捐献页」(2026-10-18 13:05 那次)
+BACK_WAIT = PAGE_WAIT  # 点领取后等回捐献页(同一类页间切换, 别再单开一个小值)
 CLICK_TRIES = 3      # 支付键最多点几次(丢点击重试; 重试前必查状态, 不会重复捐)
 # 勾选框内框(颜色判态)。坐标是在 812x1518 实帧 _guildtest_dialog{,_chk}.png 上量的:
 # 两帧唯一差异连通块 = 53x53 中心(345,809)，框内 34x34 即 (331,791)。
@@ -74,13 +81,23 @@ def _chk_checked(sc: kit.Screen) -> bool | None:
     没有弹窗时该处是深底(B≈122 R≈73) -> 返回 None。
     """
     x, y, w, h = CHK
-    roi = sc.roi(x + 8, y + 8, w - 16, h - 16)
-    if roi.size == 0:
-        return None
-    b, g, r = (float(roi[:, :, i].mean()) for i in range(3))
-    if r > 180 and g > 180:
-        return True
-    if b > 150 and r < 90:
+    # 邻域扫描判态: 真机上弹窗落点会随会话漂 5~15px → 只按固定点采样会**漏判**。
+    # 在 CHK 周围 ±28px 内找特征色块（该范围内不会碰到其它黄 UI: 确认键 ~200px 外）。
+    # 先返回最强的「整块黄=已勾」；没黄但有靛蓝空格=未勾；都没有=无弹窗。
+    # 一次抓帧复用（roi 不传 img 会每格抓一次整屏 → 慢 5 倍以上）。
+    img = sc.grab()
+    hit_blue = False
+    for dy in range(-28, 29, 4):
+        for dx in range(-28, 29, 4):
+            roi = sc.roi(x + 8 + dx, y + 8 + dy, w - 16, h - 16, img=img)
+            if roi.size == 0:
+                continue
+            b, g, r = (float(roi[:, :, i].mean()) for i in range(3))
+            if r > 180 and g > 180:
+                return True
+            if b > 150 and r < 90:
+                hit_blue = True
+    if hit_blue:
         return False
     return None
 
@@ -114,7 +131,7 @@ def state(sc: kit.Screen) -> str:
 
 
 def wait_state(sc: kit.Screen, want: str, timeout: float = BACK_WAIT,
-               interval: float = 0.6, honest: bool = False) -> str:
+               interval: float = 0.35, honest: bool = False) -> str:
     """等到达 want。honest=True 表示「真的到了」: 连续两次间隔 1.5s 都命中才算，
     避开弹层淡出动画期(状态已在捐献页、但底下还有隐形遮罩吞点击)。"""
     end = kit.time.time() + timeout
@@ -123,7 +140,7 @@ def wait_state(sc: kit.Screen, want: str, timeout: float = BACK_WAIT,
         if st == want:
             if not honest:
                 return st
-            kit.nap(1.5)
+            kit.nap(0.8)
             if state(sc) == want:
                 return st
         if kit.time.time() >= end:
@@ -145,7 +162,7 @@ def _click_wait_result(sc: kit.Screen, hit, label: str) -> str:
             return st
         if st != DONATE:      # 跑到了别的层 -> 立即上报，不重试
             return st
-        kit.nap(0.6)
+        kit.nap(0.35)          # 2026-10-17: 0.6→0.35（state() 已提速，密一点更快捕捉弹层）
     return state(sc)
 
 
@@ -157,7 +174,7 @@ def dismiss_nocnt(sc: kit.Screen) -> bool:
         sc.shot("fail_nocnt_ok")
         return False
     sc.click(hit, "确认(次数不足提示)")
-    st = wait_state(sc, DONATE, timeout=6.0)
+    st = wait_state(sc, DONATE, timeout=PAGE_WAIT)
     log(f"  → {st}")
     return True
 
@@ -195,7 +212,7 @@ def enter_donate(sc: kit.Screen) -> bool:
         if st == DIALOG:      # 残留弹窗: 取消掉(不花钱)，免得后面在弹窗上瞎点
             log("发现残留确认弹窗 → 先取消")
             handle_dialog(sc, confirm=False)
-            st = wait_state(sc, DONATE, timeout=5.0)
+            st = wait_state(sc, DONATE, timeout=PAGE_WAIT)
             log(f"  → {st}")
             continue
         if st == NOCNT:       # 残留「次数不足」提示: 收掉
@@ -210,7 +227,7 @@ def enter_donate(sc: kit.Screen) -> bool:
                 sc.shot("fail_entry")
                 return False
             sc.click(e, "战队入口")
-            st = wait_state(sc, GUILD, timeout=6.0)
+            st = wait_state(sc, GUILD, timeout=PAGE_WAIT)
             log(f"  → {st}")
             if st == UNKNOWN:
                 sc.shot("fail_after_entry")
@@ -224,7 +241,7 @@ def enter_donate(sc: kit.Screen) -> bool:
                 sc.shot("fail_donate_entry")
                 return False
             sc.click(d, "捐献")
-            st = wait_state(sc, DONATE, timeout=6.0)
+            st = wait_state(sc, DONATE, timeout=PAGE_WAIT)
             log(f"  → {st}")
             if st == UNKNOWN:
                 sc.shot("fail_after_donate")
@@ -234,7 +251,7 @@ def enter_donate(sc: kit.Screen) -> bool:
             if c is None:
                 return False
             sc.click(c, "领取(残留弹层)")
-            st = wait_state(sc, DONATE, timeout=6.0)
+            st = wait_state(sc, DONATE, timeout=PAGE_WAIT)
             log(f"  → {st}")
     log(f"进捐献页失败(停在 {st}, 步数用尽)")
     sc.shot("fail_enter")
@@ -303,7 +320,7 @@ def back_home(sc: kit.Screen) -> bool:
             return True
         if st == DIALOG:
             handle_dialog(sc, confirm=False)
-            kit.nap(1.5)
+            kit.nap(0.8)
             continue
         if st == NOCNT:
             dismiss_nocnt(sc)
@@ -328,7 +345,7 @@ def back_home(sc: kit.Screen) -> bool:
                 sc.shot("fail_back")
                 return False
             sc.click(b, "返回")
-        kit.nap(2.2)
+        kit.nap(1.2)
     st = state(sc)
     log(f"收尾结束状态 {st}")
     return st == HOME
