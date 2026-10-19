@@ -177,16 +177,24 @@ def grab_window(rect: WinRect) -> np.ndarray:
 
 # --------------------------------------------------------------- 模板匹配
 
-def match_template(screen: np.ndarray, tpl: np.ndarray, threshold: float):
-    """在 screen 中找 tpl 最佳位置。返回 (中心x, 中心y, 置信度) 或 None（窗口内坐标）。"""
+def match_template_score(screen: np.ndarray, tpl: np.ndarray):
+    """在 screen 中找 tpl 最佳位置，**不做阈值判决**。
+
+    返回 (命中点, 最高分)；模板比画面大时返回 (None, -1.0)。
+    给「先拿分数再决定要不要遍历其余候选尺寸」的快判用（见 match_adaptive）。
+    """
     if tpl.shape[0] > screen.shape[0] or tpl.shape[1] > screen.shape[1]:
-        return None
+        return None, -1.0
     res = cv2.matchTemplate(screen, tpl, cv2.TM_CCOEFF_NORMED)
     _, max_val, _, max_loc = cv2.minMaxLoc(res)
-    if max_val < threshold:
-        return None
     th, tw = tpl.shape[:2]
-    return (max_loc[0] + tw // 2, max_loc[1] + th // 2, float(max_val))
+    return (max_loc[0] + tw // 2, max_loc[1] + th // 2, float(max_val)), float(max_val)
+
+
+def match_template(screen: np.ndarray, tpl: np.ndarray, threshold: float):
+    """在 screen 中找 tpl 最佳位置。返回 (中心x, 中心y, 置信度) 或 None（窗口内坐标）。"""
+    hit, val = match_template_score(screen, tpl)
+    return hit if (hit is not None and val >= threshold) else None
 
 
 # --------------------------------------------------------------- 窗口自适应
@@ -202,6 +210,33 @@ MEASURED: tuple[int, int] = (812, 1518)   # 项目里绝大多数真帧的尺寸
 CLIENT_TITLE_H = 77             # 微信小游戏顶部自绘标题栏高度（固定设备像素，不随窗口缩放）
 _GEOM_HINT: dict[tuple[int, int], int] = dict()  # (W,H) -> 上次命中的候选序号（下次先用它）
 _SIZE_NOTED: set[tuple[int, int]] = set()     # 已提示过的尺寸，只提示一次
+
+# ⚠️ 2026-10-17 提速: 「缺席快判」参数（见 match_adaptive）。
+#   FAST_MISS: 首选候选的最高分低于此值 → 一定不在场（真命中最差也有 0.84+）。
+#   FAST_MISS_SPREAD: 只有所有候选尺寸与基准的偏差都 ≤ 此比例（窗口≈基准）时才敢快判。
+FAST_MISS = 0.60
+FAST_MISS_SPREAD = 0.05
+FAST_MISS_MARGIN = 0.20     # 快判线还要比 threshold 低这么多（见 match_adaptive），免得低阈值调用被误杀
+
+# ⚠️ 2026-10-18 修「细比例误判」: 粗候选的**采样步长太粗** —— 候选比例只有
+#   ①按宽 ②按高 ③折中这几个（相邻差 ~2%），而真比例可能落在两个候选中间。
+#   实测 758x1397（用户拖过窗口）上：mh_dlg_title 在最近候选只有 **0.82** →
+#   低于 0.85 阈值 → 导弹猎场闪击被误判「对话框不是本卡极难」白白放弃一轮
+#   （真帧 _missile_wrong_dialog.png；同帧细扫 0.94）。
+#   于是加「灰区细比例精修」：粗候选最高分卡在 GRAY_LO~阈值之间时，
+#   围绕该候选的比例 ±REFINE_SPAN 按 REFINE_STEP 细扫一遍；
+#   真缺席的模板最高分只有 0.3~0.5（进不了灰区）→ 常见路径耗时不变。
+GRAY_LO = 0.65              # 灰区下限（低于它连精修的价值都没有）
+REFINE_SPAN = 0.03          # 精修范围 ±3%（实测真比例能偏 2%）
+REFINE_STEP = 0.01          # 精修步长 1%
+# 每个窗口尺寸**学到一次**的真比例: (w,h) -> k（帧→模板基准的整体缩放）。
+# 几何是窗口的属性、与页面无关 → 下次直接把它当首选候选（既准又快，且能继续吃缺席快判）。
+_FINE_K: dict[tuple[int, int], float] = {}
+
+
+def fine_k(w: int, h: int) -> float | None:
+    """该窗口尺寸下已学到的真比例（无则 None）。给自检/诊断看用。"""
+    return _FINE_K.get((w, h))
 
 
 def map_point(x: int, y: int, src: tuple[int, int], dst: tuple[int, int]) -> tuple[int, int]:
@@ -298,7 +333,7 @@ def _resize_candidates(w: int, h: int) -> list[tuple[int, int]]:
     return out
 
 
-_SCALE_CACHE: tuple | None = None      # (key, canvas) —— 见 _scaled_canvas
+_SCALE_CACHE: tuple | None = None      # (img, cw, ch, canvas) —— 见 _scaled_canvas
 
 
 def _scaled_canvas(img: np.ndarray, cw: int, ch: int, w: int, h: int) -> np.ndarray:
@@ -309,19 +344,33 @@ def _scaled_canvas(img: np.ndarray, cw: int, ch: int, w: int, h: int) -> np.ndar
        而未命中时要**遍历全部候选** —— 于是同一帧上连续查 N 个模板
        = N × 4~5 次「整帧 resize + 全图匹配」。实测 goto_home 一轮 21 次查询 = **29s**
        （日志里两次「返回」间隔 12~14s 就是这个）。
-       同一帧 + 同一目标尺寸的结果是确定的 → 缓存最近一帧的缩放结果（key 含 id/shape），
+       同一帧 + 同一目标尺寸的结果是确定的 → 缓存最近一帧的缩放结果，
        命中缓存即可省掉绝大部分 resize 开销。
+
+    ⚠️ 2026-10-18 修 key：**存数组对象本身，不存 id()**。
+       旧的 `id(img)` 有两个洞: ① 调用方**原地改写**这一帧（find_all 涂黑做 NMS）后
+       id/shape 都不变 → 缓存照旧返回改之前的图，NMS 完全失效（实测同一命中被返回 4 次，
+       另外两张同款卡的按键一个都找不到）；② 数组释放后 id 会被新数组复用 → 可能拿到**上一帧**
+       的缩放图（静默指错位置）。改成「是同一次取帧的那个对象」既不误命中、也不怕 id 复用。
     """
     global _SCALE_CACHE
-    key = (id(img), img.shape[0], img.shape[1], cw, ch)
     c = _SCALE_CACHE
-    if c is not None and c[0] == key:
-        return c[1]
+    if c is not None and c[0] is img and c[1] == cw and c[2] == ch:
+        return c[3]
     canvas = cv2.resize(
         img, (cw, ch),
         interpolation=cv2.INTER_AREA if cw < w else cv2.INTER_LINEAR)
-    _SCALE_CACHE = (key, canvas)
+    _SCALE_CACHE = (img, cw, ch, canvas)
     return canvas
+
+
+def invalidate_scale_cache() -> None:
+    """帧被**原地改写**后必须调用（缓存只认「还是同一个数组对象」，改内容它看不出来）。
+
+    目前只有 kit.Screen.find_all 会改写帧（涂黑做 NMS）。
+    """
+    global _SCALE_CACHE
+    _SCALE_CACHE = None
 
 
 def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
@@ -336,21 +385,56 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
     cands = _resize_candidates(w, h)
     if len(cands) == 1 and cands[0] == (w, h):   # 尺寸就是基准尺寸，走原路径零开销
         return match_template(*(pre(img, tpl) if pre else (img, tpl)), threshold)
+    # 学过这个窗口尺寸的真比例 → 它当首选候选（几何是窗口的属性，与页面无关；
+    # 同时让下面的缺席快判也继续有效）
+    fk = _FINE_K.get((w, h))
+    if fk is not None and (round(w * fk), round(h * fk)) not in cands:
+        cands.insert(0, (round(w * fk), round(h * fk)))
     order = list(range(len(cands)))
     hint = _GEOM_HINT.get((w, h))
     if hint is not None and hint < len(order):   # 上次成功的假设优先，命中即省下其他候选
         order.remove(hint)
         order.insert(0, hint)
-    best = None
+    # ⚠️ 2026-10-17 提速（用户: 把每个 ≥3s 的步骤压到 3s 以下）：**缺席快判**。
+    #   实跑日志里绝大多数「点击 → 下一步」的间隔是 3~4s，量到根因是判层调用
+    #   （如 guild_donate.state()）一次要查 8 个模板，而**缺席**的模板每个都要把
+    #   4~5 个候选尺寸全试一遍（实测单模板 0.4s，命中只要 0.08s）→ 一次 state() 2.6s。
+    #   真帧实测：缺席模板在基准尺寸附近各候选上的最高分只有 0.35~0.45，而真命中
+    #   即便落在次优候选上也有 0.84+（如 gd_title 0.843 / claim_btn 0.863）——
+    #   中间隔着一整个 0.6 的鸿沟。于是：**先用首选候选探一次分数，远低于阈值就
+    #   直接判缺席**，不再白试其余候选。
+    #   安全闸（两道）:
+    #     ① 只有「所有候选尺寸彼此只差 ~1~2%（窗口≈基准尺寸）」时才敢这么做。
+    #        窗口明显偏小时各候选相差可达 30%，真命中落在错候选上会掉到 0.4 → 会误判，
+    #        那种情况保持原样（遍历全部候选）。
+    #     ② **带 pre 钩子的匹配（广告白字二值化）不走快判** —— 细字形对缩放的敏感度
+    #        高得多，且广告关不掉的代价很大（会把后面所有用例连坐）→ 宁可多花 0.3s。
+    fast_miss = pre is None and len(cands) > 1 and all(
+        abs(cw - REF_SIZE[0]) <= REF_SIZE[0] * FAST_MISS_SPREAD
+        and abs(ch - REF_SIZE[1]) <= REF_SIZE[1] * FAST_MISS_SPREAD
+        for cw, ch in cands)
+    #   ③ 快判线同时受阈值约束: min(FAST_MISS, threshold-MARGIN)。
+    #      生产阈值都是 0.80~0.93 → 0.60；而诊断类调用（crop 工具拿 0.3/0.5 取“最像的是哪张”）
+    #      会把线降到 0.10/0.30，基本不会触发，结果与改前一致。
+    fast_line = min(FAST_MISS, threshold - FAST_MISS_MARGIN)
+    best = None                 # 过阈值的最好命中
     best_i = 0
-    for i in order:
+    top = None                  # **不过阈值**的最高分（灰区精修的依据，见 GRAY_LO）
+    top_i = 0
+    for k, i in enumerate(order):
         cw, ch = cands[i]
         canvas = img if (cw, ch) == (w, h) else _scaled_canvas(img, cw, ch, w, h)
-        hit = match_template(*(pre(canvas, tpl) if pre else (canvas, tpl)), threshold)
-        if hit is None:
+        hit, score = match_template_score(*(pre(canvas, tpl) if pre else (canvas, tpl)))
+        if hit is None:          # 模板比该候选还大 → 试下一个候选（尺寸不同，可能放得下）
             continue
         sx, sy = w / cw, h / ch
-        got = (round(hit[0] * sx), round(hit[1] * sy), hit[2])
+        got = (round(hit[0] * sx), round(hit[1] * sy), score)   # 反映射回客户区
+        if top is None or got[2] > top[2]:
+            top, top_i = got, i
+        if score < threshold:
+            if k == 0 and fast_miss and score < fast_line:
+                return None          # 首选候选远低于阈值 → 一定不在场, 省掉其余候选
+            continue
         if best is None or got[2] > best[2]:
             best, best_i = got, i
         # ⚠️ 2026-10-15 性能（用户反馈「没有 loading，为什么每步还要等这么久」）：
@@ -363,13 +447,84 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
         if best[2] >= threshold + 0.02:
             break
     if best is None:
-        return None
+        # 灰区（粗候选差一点点就够，如 0.82 < 0.85）→ 细比例再扫一遍（见 GRAY_LO 注释）。
+        # ⚠ 窗口 == 基准时不精修: 那时候选就是原尺寸，尺度误差恒为 0，分数已是真值 ——
+        #   再对帧做缩放只会把「本来就不在场」的模板救成假阳性（基准路径行为保持不变）。
+        # 真缺席的模板最高分只有 0.3~0.5，进不了灰区 → 常见路径耗时不受影响。
+        if top is None or top[2] < GRAY_LO or (w, h) == REF_SIZE:
+            return None
+        best, best_i = _refine_scale(img, tpl, threshold, (top, top_i), cands, w, h, pre)
+        if best is None:
+            return None
     _GEOM_HINT[(w, h)] = best_i
     if (w, h) not in _SIZE_NOTED:
         _SIZE_NOTED.add((w, h))
         print(f"[窗口自适应] 客户区 {w}x{h} ≠ 模板基准 {REF_SIZE[0]}x{REF_SIZE[1]}，"
               f"按 {cands[best_i]} 归一后匹配（命中坐标已反映射）", file=sys.stderr)
     return best
+
+
+def _refine_scale(img: np.ndarray, tpl: np.ndarray, threshold: float, top, cands,
+                  w: int, h: int, pre=None):
+    """灰区细比例精修：围绕「差一点」那个候选的比例，两侧由近及远细扫。
+
+    为什么需要（2026-10-18）：粗候选只有「按宽/按高/折中」三档整比例，相邻差 ~2%，
+    而用户拖过窗口后的真比例可能正落在两档之间 —— 实测 758x1397 上
+    mh_dlg_title 在最近候选 **0.82**（阈值 0.85）→ 导弹猎场闪击被误判「对话框不是
+    本卡极难」而白丢一轮；同帧按真比例细扫是 **0.94**。
+
+    top = (命中, 该命中的候选序号)；返回 (命中, 候选序号)。
+    精修出的真比例记进 _FINE_K：同一窗口尺寸的下一次查询直接把它当首选候选。
+    """
+    got, i = top
+    k0 = cands[i][0] / w                      # 该候选的整体缩放比
+    n = max(1, round(REFINE_SPAN / REFINE_STEP))
+    deltas = [d for j in range(1, n + 1) for d in (j * REFINE_STEP, -j * REFINE_STEP)]
+    best = None
+    fine_k = None
+    for d in deltas:
+        k = k0 * (1 + d)
+        cw, ch = round(w * k), round(h * k)
+        if cw < 32 or ch < 32 or (cw, ch) in cands:
+            continue
+        canvas = _scaled_canvas(img, cw, ch, w, h)
+        hit, score = match_template_score(*(pre(canvas, tpl) if pre else (canvas, tpl)))
+        if hit is None or score < threshold:
+            continue
+        sx, sy = w / cw, h / ch
+        cand = (round(hit[0] * sx), round(hit[1] * sy), float(score))
+        if best is None or cand[2] > best[2]:
+            best, fine_k = cand, k
+        if cand[2] >= threshold + 0.02:       # 已足够可信（threshold 另有专项下限）→ 收工
+            break
+    if best is None:
+        return None, i
+    _FINE_K[(w, h)] = fine_k                   # 学到了: 这个窗口的真比例
+    return best, i
+
+
+def best_scale_score(img: np.ndarray, tpl: np.ndarray, pre=None) -> tuple[float, tuple[int, int] | None]:
+    """全候选里的**最高分**（不计阈值），返回 (分, 取到分的候选尺寸)。
+
+    供闸门余量审计/诊断用。⛔ 别用 `match_adaptive(img, tpl, 0.0, pre=…)` 代替:
+    它「命中即停」(threshold+0.02 太低 → 第一个候选就停)，拿到的是**首个候选**的分，
+    不是最高分 —— 2026-10-18 前的 TEXT_MATCH 余量审计就是这么被误导的:
+    818x1507 帧上量到 0.821（首候选），真值（全候选最高）是 **0.914**，
+    于是把本来余量充足的 0.86 闸门报成「调穿」。
+
+    ⚠ 只看粗候选（不含精修/已学真比例）—— 审计要的是**确定性**，
+      与 2026-10-13 的标定口径一致；精修带来的误判风险由 `match_adaptive`
+      的实测行为（审计里直接跑生产调用）兜底。
+    """
+    h, w = img.shape[:2]
+    best, pos = 0.0, None
+    for (cw, ch) in _resize_candidates(w, h):
+        canvas = img if (cw, ch) == (w, h) else _scaled_canvas(img, cw, ch, w, h)
+        c, t = pre(canvas, tpl) if pre else (canvas, tpl)
+        hit, score = match_template_score(c, t)
+        if hit is not None and score > best:
+            best, pos = float(score), (cw, ch)
+    return best, pos
 
 
 # 部分模板强制最低分：广告「已获得奖励」在广告还在播时会被「N秒后可获得奖励」蹭到 0.87

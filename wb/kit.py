@@ -497,9 +497,16 @@ class Screen:
 
         NMS: 命中后把该区域涂黑再找，抑制半径 = 模板长边 × gap_ratio。
         用于「同名图标有多份、要逐个消费」的场景（寻宝双宝箱）。
+
+        ⚠ 2026-10-18 两处修（否则 NMS 形同虚设，找到一份就再也找不到别的）:
+          ① 涂黑后必须 `invalidate_scale_cache()` —— 缩放图缓存旧版本按 `id(帧)` 命中，
+             原地涂黑它看不见（实测同一命中被返回 4 次，另外两张同款卡的键一个不中）。
+          ② 涂黑半径用**模板长边**（原来取 max(shape) 是对的，但得跟候选空间对齐）——
+             现在命中点已反映射回客户区，帧与命中同口径，直接涂黑即可。
         """
         import cv2
 
+        from . import bot
         from .bot import _template_variants, match_adaptive
 
         floor = self.th if th is None else th
@@ -508,6 +515,7 @@ class Screen:
         canvas = self.grab().copy()
         hits: list[tuple[int, int, float]] = []
         for _ in range(max_hits):
+            bot.invalidate_scale_cache()      # 帧被原地改过 → 缩放图缓存必须作废
             h = match_adaptive(canvas, tpl, floor)
             if h is None:
                 break
@@ -722,7 +730,7 @@ def on_ad_page(sc: Screen) -> bool:
     return st[AD_CLOSE] is not None or st[AD_REWARDED] is not None
 
 
-def close_ad_page(sc: Screen, *, settle: float = 1.8) -> bool:
+def close_ad_page(sc: Screen, *, settle: float = 1.0) -> bool:
     """广告页兜底关闭（点右上「关闭」），点过返回 True。
 
     ⭐ 这是「**一个广告把后面所有用例连坐**」的出口（2026-10-14 实测）:
@@ -746,7 +754,7 @@ def close_ad_page(sc: Screen, *, settle: float = 1.8) -> bool:
 
 
 def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM,
-            interval: float = 2.0, gone_grace: float = GONE_GRACE) -> str:
+            interval: float = 0.8, gone_grace: float = GONE_GRACE) -> str:
     """广告/免广告两种形态的通用状态机（8 个用例共用）。
 
     点完「免费/看广告」后调用。循环处理：
@@ -757,6 +765,12 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
         已领取且回业务页            → 结束
     page: 业务页标志模板名（领取后回到它即算成功）。
     返回 'claimed' | 'page'（没领但已回业务页）| 'gone'（广告层已消失、业务页也没回）| 'timeout'。
+
+    ⚠ 2026-10-17 提速（用户: 把每个 ≥3s 的间隔压到 3s 以下）: interval 2.0→0.8s。
+      实跑(fs_20261017-003616.log)里「点击 广告关闭 → 下一条 t=」普遍 9~10s：
+      其中间隔 sleep 2.0s + 6 模板判层 + 下一个 2.0s 乘上了轮。广告本身时长（20~44s）
+      不可压缩，但**广告播完到关掉它的滞后**可以 —— 0.8s 一轮足够快；
+      「广告层消失即早退」的判据与各标志阈值都不变，行为等价。
 
     ⭐ 2026-10-14 补「仅凭关闭」兜底: 微信广告换个背景图就可能**压根不显示
       「已获得奖励」**（用户口径: 广告 ≤35s 且「关闭」播放中就在）→ 旧逻辑把
@@ -789,23 +803,23 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
             # 模态确认框优先（它盖住一切）：广告没满就点过关闭才会出现 → 点「放弃」退出。
             #   ⭐ 2026-10-15: 不处理它 → 弹窗盖住广告页、之后所有点击全落空（卡死现场）
             sc.click(st[AD_GIVEUP], "放弃(未获得奖励确认)")
-            time.sleep(1.5)
+            time.sleep(0.8)
         elif st[AD_SKIP] is not None:
             sc.click(st[AD_SKIP], "不使用(跳过卡)")
         elif st[claim] is not None:
             sc.click(st[claim], "领取")
             claimed = True
-            time.sleep(2.5)
+            time.sleep(1.4)
             if sc.look(claim, AD_CLOSE)[claim] is None:
                 log("领取完成")
                 return "claimed"
         elif st[AD_REWARDED] is not None and st[AD_CLOSE] is not None:
             sc.click(st[AD_CLOSE], "广告关闭")
-            time.sleep(2.0)
+            time.sleep(1.1)
         elif st[AD_CLOSE] is not None and now() - t0 >= AD_FALLBACK_AT:
             log(f"  「已获得奖励」始终未出现(皮肤差异) → 仅凭「关闭」关广告(t={now() - t0:.0f}s)")
             sc.click(st[AD_CLOSE], "广告关闭(兜底)")
-            time.sleep(2.0)
+            time.sleep(1.1)
         elif claimed and st[AD_CLOSE] is None:
             return "page"
 
