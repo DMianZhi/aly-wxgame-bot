@@ -15,6 +15,8 @@
     ⑥ 局内: 真局内帧不算结束（且技能走**真模板**命中 546,977）+
        回到活动关卡页连续 3 次才算结束
     ⑦ dry 零点击零写盘；⑧ 并发锁互斥
+    ⑨ 细比例窗口 758x1397（与基准 845x1521 差得远，2026-10-18 误判现场）：
+       对话框标题/极难页签/闪击键都必须**真命中**，整轮跑得下去
 
 用法:
     uv run python tools/selftest/missile_hunt_selftest.py
@@ -46,6 +48,12 @@ PROMPT = "__mhmh10_dlg0.png"         # 次数已耗尽提示(叠在活动关卡�
 IDLE845 = "_ts_mh_idle845.png"       # 局内空帧 + 真技能模板(验模板可用)
 ACT845 = "_ts_mh_act845.png"         # 活动关卡页(贴真卡标题) — 收尾判据
 
+# ---- 细比例窗口真帧（758x1397，2026-10-18 误判现场）----
+#  窗口拖到与基准差得远时，粗候选的采样步长(2%)会把真比例漏掉 → 细字模板掉到 0.82。
+ACT758 = "__mh17_actpage758.png"     # 活动关卡页全页(三张卡，极难均已选中)
+DLG758 = "__mh18_dlg758.png"         # 「闪击-导弹猎场 极难」对话框 —— 当时被闸门误判的那一帧
+BATTLE758 = "__mh19_battle758.png"   # 局内真帧(同尺寸 758x1397，BOSS 那批留证的局内帧)
+
 # 金标准坐标: 全部**从夹具帧实测**，不是手填
 C_STAGE_BTN = (462, 1045)    # stage_btn @ 首页(601x1143)
 C_ACT_ENTRY = (391, 1095)    # stage_event_lv @ 关卡页（实测 0.979）
@@ -54,6 +62,11 @@ C_FLASH_OTHER = (421, 455)   # 同款按键 @ 陨石陷阱那张卡(靠上的) �
 C_CONFIRM = (313, 696)       # boss_confirm_ok @ 次数耗尽提示
 C_DLG_GO = (313, 862)        # mh_dlg_go @ 闪击对话框
 C_SKILL = (546, 977)         # battle_skill @ 601 局内真帧(真模板命中 0.986)
+
+# 细比例窗口(758x1397)金标准: 全部按**真帧实测**，不是手填
+C_HARD_MH758 = (685, 966)     # 导弹猎场那张卡的「极难」页签(lm_hard 命中中心)
+C_FLASH_MH758 = (526, 1224)   # 该卡的橙「闪击」
+C_DLG_GO758 = (391, 1050)     # 对话框里的「闪击」(mh_dlg_go)
 
 # 判页期望: 文件名 -> (可接受页面集, 说明)
 PAGE_CASES = [
@@ -89,10 +102,16 @@ def _paste(name: str, tpl: str, cx: int, cy: int, size=(845, 1521), base=16) -> 
 
 
 def ensure_fixtures() -> bool:
-    for f in (HOME0, STAGE0, ACTPAGE, DLG, BATTLE, END, PROMPT):
-        if not (SHOTS_DIR / f).is_file():
-            print(f"[SKIP] 缺真帧夹具 {f}")
-            return False
+    """备齐夹具。真帧缺失**不再整份退场**，交给场景级 SKIP 逐个跳（见 selftest_kit.scene）。
+
+    ⚠ 2026-10-18: 旧版缺任一真帧就 `raise SystemExit(0)` —— 而 shots/ 是本机不入库的，
+      一旦被清理过，整个套件就只剩一行 [SKIP]，连**不依赖那批真帧**的场景也会跑不了。
+    """
+    need = (HOME0, STAGE0, ACTPAGE, DLG, BATTLE, END, PROMPT)
+    missing = [f for f in need if not (SHOTS_DIR / f).is_file()]
+    if missing:
+        print(f"[warn] 缺 601x1143 真帧夹具 {len(missing)}/{len(need)} 个"
+              f"（{', '.join(missing[:2])}…）→ 依赖它们的场景将逐个 [SKIP]，其余照跑")
     made = []
     if not (SHOTS_DIR / IDLE845).is_file():
         _paste(IDLE845, "battle_skill", 755, 1296)
@@ -175,6 +194,46 @@ def case_actpage_end(rp):
     return ok and not rp.real_clicks, f"判完成={ok}(期望 True) 零点击={not rp.real_clicks}"
 
 
+def case_narrow_window(rp):
+    """⑨ 细比例窗口(758x1397，与基准 845x1521 差得远)：细字模板必须仍判对、仍**真命中**。
+
+    2026-10-18 事故: 该尺寸下 mh_dlg_title 在最近的粗候选上只有 **0.82** (< 0.85) →
+    对话框标题闸门判「对话框不是本卡」→ 明明就是极难却白丢一轮(留证 _missile_wrong_dialog.png)。
+    根因与修法: wb/bot.py 的 GRAY_LO 注释(粗候选步长 2% 太粗 + 灰区细比例精修) +
+    wb/kit.py 的 find_all 缓存/NMS(旧代码三张同款卡的键只能找到一张，被当成“命中的是别的卡”)。
+    """
+    bad = []
+
+    def near(got, want, tol=8):
+        return got is not None and abs(got[0] - want[0]) <= tol and abs(got[1] - want[1]) <= tol
+
+    rp.idx = [p.name for p in rp.paths].index(DLG758)   # ① 对话框标题必须认出来(旧代码 → unknown)
+    got = mh.page(_sc(rp))
+    if got != "dialog":
+        bad.append(f"对话框帧判成「{got}」(期望 dialog)")
+
+    rp.idx = 0                                   # ② 同款页签/按键要**真模板命中**
+    sc = _sc(rp)
+    h = mh.pick_hard(sc)
+    if not (near(h, C_HARD_MH758) and h[2] > 0):
+        bad.append(f"极难页签={h}(期望 {C_HARD_MH758}±8 的真命中)")
+    fl = mh.pick_flash(sc)
+    if not (near(fl, C_FLASH_MH758) and fl[2] > 0):
+        bad.append(f"闪击键={fl}(期望 {C_FLASH_MH758}±8 的真命中；"
+                   f"旧代码只返回另一张卡的 (526,546) 并判“命中的是别的卡”)")
+
+    rp.idx = 0                                   # ③ 整轮跑得下去(闸门放行 → 进局)
+    mh.FIGHT_TIMEOUT = 600
+    ok = mh.one_round(_sc(rp))
+    clicks = list(rp.real_clicks)
+    if not ok:
+        bad.append(f"一轮没跑完(ok={ok})")
+    elif not (len(clicks) >= 3 and near(clicks[0], C_HARD_MH758) and near(clicks[1], C_FLASH_MH758)
+              and near(clicks[2], C_DLG_GO758)):
+        bad.append(f"点击序列={clicks[:3]}(期望 极难页签→闪击→对话框闪击 {C_HARD_MH758}/{C_FLASH_MH758}/{C_DLG_GO758})")
+    return not bad, ("758x1397 细比例回归通过" if not bad else "；".join(bad))
+
+
 def case_dry(rp):
     """⑦ dry: 零点击零写盘。"""
     ok = mh.run(_sc(rp, dry=True), kit.Args(dry=True))
@@ -202,6 +261,9 @@ SCENES = [
     ("回到活动关卡页连续 3 次才算打完", [ACT845], case_actpage_end),
     ("dry 零点击零写盘", [ACTPAGE], case_dry),
     ("并发锁互斥", [ACTPAGE], case_lock),
+    # 细比例窗口: 第 2 帧是**被误判的对话框真帧**；后面再接一段局内+回卡页让一轮跑得完
+    ("细比例窗口 758x1397: 对话框标题/极难页签/闪击键",
+     [ACT758, ACT758, DLG758, BATTLE758, ACT845, ACT845, ACT845], case_narrow_window),
 ]
 
 if __name__ == "__main__":

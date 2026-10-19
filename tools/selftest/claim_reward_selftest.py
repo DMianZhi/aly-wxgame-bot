@@ -34,8 +34,8 @@ HOME = "_rw3_step0_home.png"
 PANEL = "_rw6_rw_panel.png"
 CLAIMED = "_rw7_after_claim.png"
 
-C_ENTRY = (393, 225)                # rw_entry 命中中心(实测 1.000 @ 362,188 + 62/2,74/2)
-C_CLAIM1 = (700, 386)               # 第 1 行领取按钮(实测)
+C_ENTRY = (394, 236)                # 2026-10-19 按新夹具重标定（原 393,225）
+C_CLAIM1 = (696, 866)               # 第 1 行领取按钮（2026-10-19 实测; 当日面板只有 4 行）
 
 
 def _frame(name: str, dry: bool = True) -> kit.Screen:
@@ -57,12 +57,12 @@ def case_entry(rp):
 
 
 def case_rows(rp):
-    """② 可领检测: 6 行, 第一行位置。"""
+    """② 可领检测: 行数 + 第一行位置（本套夹具为 2026-10-19 实帧: 4 行）。"""
     sc = _frame(PANEL)
     hits = sc.find_all(cr.CLAIM_TPL, max_hits=8)
-    ok1 = len(hits) == 6
+    ok1 = len(hits) == 4      # 2026-10-19: 该账号当日只有 4 行可领（旧帧是 6 行）
     ok2 = (abs(hits[0][0] - C_CLAIM1[0]) <= 8 and abs(hits[0][1] - C_CLAIM1[1]) <= 8) if hits else False
-    return ok1 and ok2, f"可领行={len(hits)}(期望 6) 第一行={hits and (hits[0][0], hits[0][1])}"
+    return ok1 and ok2, f"可领行={len(hits)}(期望 4) 第一行={hits and (hits[0][0], hits[0][1])}"
 
 
 def case_claimed(rp):

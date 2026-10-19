@@ -215,6 +215,7 @@ class _PrepStub:
         self.drags: list[tuple] = []
         self.h, self.w = frame.shape[:2]
         self.rect = st.RECT
+        self.dry = False          # buy_items 找不到锚点会走 scroll_list(sc)，那里读 sc.dry
 
     def find(self, name, th=None):
         return self.rows.get(name)
@@ -231,17 +232,28 @@ class _PrepStub:
 
 # ⚠ 夹具必须放在 `_endlessfx_` 命名空间: 用例的每轮留证就是 `_endless_r<N>_prep.png`
 #   (2026-10-10 踩过: 夹具叫 _endless_r1_prep.png, 真跑一轮把它覆盖成新帧 → 徽标读不出 → 假 FAIL)
-PREP = "_endlessfx_prep_ok.png"                # 战前准备真帧：炽焰冲击 9 / 烈火 13 / 灰烬 10 (原 _endless_r3_prep)
-PREP_ROWS = {"prep_it_flame": (702, 430), "prep_it_fire": (702, 584), "prep_row_ash": (702, 893)}
-PREP_UNK = "_endlessfx_prep_unk.png"           # 真帧(2026-10-10 实战)：第1道具徽标读不出 → 保守不买
-PREP_UNK_ROWS = {"prep_it_flame": (702, 525), "prep_it_fire": (702, 679), "prep_row_ash": (702, 987)}
+PREP = "_endlessfx_prep_badges.png"            # 战前准备真帧(2026-10-14 实跑, 831x1507)
+# 该帧实测: 祝福无徽标 / 烈火=1(cy=697) / 圣光=1(cy=849) / 灰烬=7(cy=1003)。
+# ⚠ 旧夹具 `_endlessfx_prep_ok.png`(原 _endless_r3_prep, 三件都 ≥3) 已随真跑覆盖而丢失:
+#   全件严≥3 的真帧没了，⑨ 退而用这帧**单件灰烬 7 件(≥3)** 验「够数不买」；
+#   要恢复全件版，需下次实跑截一帧三件都 ≥3 的准备页。
+PREP_ROWS = {"prep_it_flame": (702, 553), "prep_it_fire": (702, 697), "prep_row_ash": (702, 1003)}
+# ⚠ 2026-10-18 修复: 这块夹具原先是 `_endless_r1_prep.png` 的副本 —— 那帧被真跑覆盖过，
+#   第 1 件**根本没有徽标**(found=False) → 走的是「无徽标→按 0 件照买」，白花 💎；用例却只看
+#   held()[0]=None 就当成「认不出」，于是静默烂了整整两周（变 RED 才暴露）。现在换用 r2 真帧:
+#   第 1 格徽标 = 数字「4」（templates/idigits 无 dg4 → read()=None, conf≈0.28）—— 真正的
+#   「找到但认不出」。夹具进 fx 命名空间防覆盖；场景里还会前置断言 found=True（见 case_buy_unk）。
+PREP_UNK = "_endlessfx_prep_unkbadge.png"      # 真帧(2026-10-17 实跑 r2)：炽焰冲击徽标=「4」→ 认不出
+PREP_UNK_ROW = ("prep_it_flame", 647)          # 那一格: 锚点模板名 + 客户区行 y(该徽标中心)
+# 「只挂一件」用的单行表（⑨ 也是这个套路: 把要验的那一件单拿出来，别被别件的正常购买干扰）
+PREP_ASH_ROW = ("prep_row_ash", (702, 1003))    # 灰烬那件: 模板名 + 锚点(≈帧内任意 x, 只用于 stub 命中) + 该行徽标 cy
 _FRAME: dict[str, object] = {}
 
 
 def _migrate_fixtures() -> None:
     """旧名 → fx 名一次性迁移（fx 已存在则不动；旧名会被真跑覆盖, 不可依赖）。"""
     import shutil
-    pairs = [("_endless_r3_prep.png", PREP), ("_endless_r1_prep.png", PREP_UNK)]
+    pairs = [("_endless_r2_prep.png", PREP_UNK)]
     for src, dst in pairs:
         if not (st.SHOTS_DIR / dst).is_file() and (st.SHOTS_DIR / src).is_file():
             shutil.copy(str(st.SHOTS_DIR / src), str(st.SHOTS_DIR / dst))
@@ -262,22 +274,49 @@ def _no_buy_case(frame_name: str, rows: dict[str, tuple[int, int]]):
     ew.buy_items(stub)
     vals = [ew.icount.held(f, y)[0] for _, y in rows.values()]
     good = not stub.clicks and all(v is not None and v >= 3 for v in vals)
-    return good, f"{frame_name[8:12]} 持有{vals} → 点击 {stub.clicks}（期望空=不买）"
+    return good, f"持有{vals} → 点击 {stub.clicks}（期望空=不买）"
 
 
 def case_buy_enough(rp):
-    """⑨ 真帧徽标 ≥3 → 三个道具一件都不买（本次需求核心：别白花 💎/💰）。"""
-    return _no_buy_case(PREP, PREP_ROWS)
+    """⑨ 真帧: 灰烬持有 7(≥3) → **一件都不买**（本次需求核心：别白花 💎/💰）。
+
+    该帧是真实准备页（祝福无徽标 / 烈火1 / 圣光1 / 灰烬7），三件都挂上去跑完整的
+    buy_items：灰烬必须 0 次点击（另两件照读数正常买，也一并报出来，免得「买了不该
+    买的」被总次数掩盖）。全件 ≥3 的老真帧已丢失（见 PREP 注释）。
+    """
+    f = _prep_frame(PREP)
+    stub = _PrepStub(f, PREP_ROWS)
+    ew.buy_items(stub)
+    per: dict[str, int] = {}
+    for _, _, what in stub.clicks:
+        per[what.split(" ")[0]] = per.get(what.split(" ")[0], 0) + 1
+    ash_n = ew.icount.held(f, PREP_ASH_ROW[1][1])[0]
+    ok = (ash_n is not None and ash_n >= 3) and not any(k.startswith("灰烬") for k in per)
+    return ok, f"灰烬持有{ash_n}(≥3) → 各件点击 {per}（灰烬必须 0 次）"
 
 
 def case_buy_unk(rp):
-    """⑪ 真实不可读徽标(第1道具 None) → **保守不买**、另两件 ≥3 也不买 → 零点击。"""
+    """⑪ 真帧: 徽标**找到但认不出** → 保守不买（零点击）。
+
+    只挂「认不出的那一件」→ 直接断言「这件不会被买」，不被别件的正常购买干扰。
+    前置断言 `found=True 且 n is None`: 夹具一旦被换成「压根没徽标」的帧，场景立刻 FAIL ——
+    2026-10-10~10-18 就是这里静默烂掉的（旧断言只看 held()[0]，没看 found）。
+    """
     f = _prep_frame(PREP_UNK)
-    stub = _PrepStub(f, PREP_UNK_ROWS)
-    ew.buy_items(stub)
-    vals = [ew.icount.held(f, y)[0] for _, y in PREP_UNK_ROWS.values()]
-    good = not stub.clicks
-    return good, f"持有{vals}(第1项读不出) → 点击 {stub.clicks}（期望空: 认不出=保守不买）"
+    anchor, row_y = PREP_UNK_ROW
+    n, conf, found = ew.icount.held(f, row_y)
+    if not found or n is not None:
+        return False, (f"夹具失效: 该格徽标 found={found} n={n}（要的是「找到但认不出」）"
+                       f" → 换真帧重截，别用「没徽标」的帧充数")
+    orig = ew.BUY_ANCHORS
+    try:
+        ew.BUY_ANCHORS = tuple(a for a in orig if a[0] == anchor)   # 只留这一件
+        stub = _PrepStub(f, {anchor: (702, row_y)})
+        ew.buy_items(stub)
+    finally:
+        ew.BUY_ANCHORS = orig
+    return not stub.clicks, (f"徽标 conf={conf:.2f}（数字无字形）→ 点击 {stub.clicks}"
+                             f"（期望空: 认不出=保守不买，绝不按 0 件照买）")
 
 
 def case_buy_short(rp):
@@ -314,8 +353,8 @@ SCENES = [
     ("已回世界竞赛页不重复点", [F["arena"]], case_settle_already),
     ("dry 零副作用", [F["hi"]], case_dry),
     ("并发锁互斥", [F["arena"]], case_lock),
-    ("买道具: 持有≥3 不买（真帧徽标）", [PREP], case_buy_enough),
-    ("买道具: 徽标读不出 → 保守不买（2026-10-10 实战帧）", [PREP_UNK], case_buy_unk),
+    ("买道具: 持有 7(≥3) 不买（真帧徽标）", [PREP], case_buy_enough),
+    ("买道具: 徽标读不出 → 保守不买（2026-10-17 真帧: 徽标「4」无字形）", [PREP_UNK], case_buy_unk),
     ("买道具: 不足才买/认不出不买", [PREP], case_buy_short),
 ]
 

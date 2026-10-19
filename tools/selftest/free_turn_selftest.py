@@ -34,7 +34,7 @@ def sc(dry: bool = False) -> kit.Screen:
 
 def case_goto(rp):
     ok = ft.goto_turn_page(sc())
-    good = ok and st.check_clicks("导航", rp.real_clicks, [(685, 218), (246, 1440)])
+    good = ok and st.check_clicks("导航", rp.real_clicks, [(681, 222), (250, 1425)])   # 2026-10-19 重标定
     return good, f"导航 ok={ok} 点击={rp.real_clicks}"
 
 

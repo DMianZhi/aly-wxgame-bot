@@ -54,11 +54,34 @@ def _render(renderable, *, width: int = 120) -> str:
     return c.export_text()
 
 
+def _rows_text(rendered: str) -> list[str]:
+    """把 rich 表格渲染文本按「表行」聚合成多条: 每行的各列文本拼成一条（去空白）。
+
+    为何需要: rich 会把过窄的单元格**折行** —— 例「兑换码(工具箱小程序批量复制 →
+    游戏内兑换)」在 120 列下折成两行，而且折行处的空格被吃掉 → 直接 `title in 全文`
+    就会误报「缺标题」（旧版就是这么红的）。这里按 `│` 切列、按「首列(#)空不空」识别
+    续行并入上一行，最后统一**去掉所有空白**再比较 —— 折行/吃空格都不影响判定。
+    """
+    rows: list[list[str]] = []
+    for line in rendered.splitlines():
+        if "│" not in line or line.lstrip()[:1] in ("┌", "├", "└"):
+            continue
+        cells = line.split("│")[1:-1]                  # 去掉两侧 split 出的空串
+        if rows and cells and not cells[0].strip():     # 首列空 → 上一行的续行
+            for i, c in enumerate(cells):
+                if i < len(rows[-1]):
+                    rows[-1][i] += c
+        elif cells:
+            rows.append(list(cells))
+    return ["".join(r).replace(" ", "") for r in rows]
+
+
 def case_cases_table(_rp):
-    """① 用例表覆盖注册表全部每日用例。"""
+    """① 用例表覆盖注册表全部每日用例（折行安全的文本判定）。"""
     entries = registry.by_group(registry.DAILY)
     txt = _render(view.cases_table(entries))
-    missing = [e.title for e in entries if e.title not in txt]
+    joined = "\n".join(_rows_text(txt))
+    missing = [e.title for e in entries if "".join(e.title.split()) not in joined]
     n_rows = sum(1 for e in entries if str(e.quota) in txt or e.quota == "-")
     ok = not missing and len(entries) == len(registry.CASES)
     return ok, (f"条目 {len(entries)}/{len(registry.CASES)} 全渲染, 缺标题 {missing or '无'} "

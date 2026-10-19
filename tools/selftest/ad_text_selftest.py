@@ -18,7 +18,8 @@
 覆盖:
     ① 到账帧: ad_flow 走文字路径点掉关闭（回归 0.91~0.92 被 0.93 闸死的确切病根）
     ② 播放帧: 零点击（安全属性: 文字闸门拦住播放中的「关闭」）
-    ③ 阈值余量审计: TEXT_MATCH 闸门必须落在正/负样本分数之间，两侧余量 ≥0.02
+    ③ 阈值余量审计: 闸门两侧余量 ≥0.02（分数取**全候选最高分**）+ 断言生产判定
+       （到账帧全命中 / 播放帧全拦住）
 
 用法:
     uv run python tools/selftest/ad_text_selftest.py
@@ -33,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import cv2  # noqa: E402
 
 from wb import kit, selftest_kit as st  # noqa: E402
-from wb.bot import TEXT_MATCH, _bin_glyph, match_adaptive  # noqa: E402
+from wb.bot import TEXT_MATCH, _bin_glyph, best_scale_score, match_adaptive  # noqa: E402
 from wb.cfg import SHOTS_DIR, TEMPLATE_PATH  # noqa: E402
 
 ENDCARD = "_rec_ad_endcard.png"          # 实测到账帧（2026-10-13 失效皮肤）
@@ -48,12 +49,22 @@ ENDCARDS = [ENDCARD, STATE, S11]
 PLAYS = [PLAY0, PLAY5, PLAY10]
 
 
-def _text_score(frame: str, name: str) -> float:
-    """文字路径打分（不管闸门，取原始最高分，供余量审计）。"""
+def _max_score(frame: str, name: str) -> float:
+    """全候选最高分（不管闸门）供余量审计。
+
+    ⚠ 别改回 `match_adaptive(…, threshold=0.0)`: 那是**首个候选**的分（0.0 阈值下
+      第一个候选就「命中即停」），会把正常闸门报成调穿（见 bot.best_scale_score）。
+    """
     img = cv2.imread(str(SHOTS_DIR / frame))
     tpl = cv2.imread(str(TEMPLATE_PATH(f"{name}_txt")))
-    hit = match_adaptive(img, tpl, 0.0, pre=_bin_glyph)
-    return 0.0 if hit is None else hit[2]
+    return best_scale_score(img, tpl, pre=_bin_glyph)[0]
+
+
+def _gate_hit(frame: str, name: str) -> bool:
+    """**生产判定**: 就拿生产用的闸门跑一次 find_on_frame 那条调用。"""
+    img = cv2.imread(str(SHOTS_DIR / frame))
+    tpl = cv2.imread(str(TEMPLATE_PATH(f"{name}_txt")))
+    return match_adaptive(img, tpl, TEXT_MATCH[name], pre=_bin_glyph) is not None
 
 
 def case_endcard(rp):
@@ -76,15 +87,28 @@ def case_playing(rp):
 
 
 def case_margin(rp):
-    """③ 阈值余量审计: 闸门两侧余量 ≥0.02，防止后人随手调参调穿。"""
+    """③ 阈值余量审计: 闸门两侧余量 ≥0.02，防止后人随手调参调穿。
+
+    两件事一起查（缺一个都不行）:
+      A) **余量**: 拿「全候选最高分」算 —— 到账最低 ≥ 闸门+0.02 且 闸门 ≥ 播放最高+0.02
+      B) **生产判定本身**: 到账帧全得命中（走的就是 find_on_frame 那条文字路径）、
+         播放帧一个都不准命中 —— 这才是真正的安全属性，也顺带盖住
+         「灰区精修会不会把播放帧救成假阳性」这个风险。
+    """
     bad = []
     for name, gate in TEXT_MATCH.items():
-        pos = [_text_score(f, name) for f in ENDCARDS]
-        neg = [_text_score(f, name) for f in PLAYS]
+        pos = [_max_score(f, name) for f in ENDCARDS]
+        neg = [_max_score(f, name) for f in PLAYS]
         lo, hi = min(pos), max(neg)
-        line = f"{name}: 闸门={gate} 到账最低={lo:.3f} 播放最高={hi:.3f}"
-        print(f"  [{ 'ok  ' if lo - gate >= 0.02 and gate - hi >= 0.02 else '!!  ' }] {line}")
-        if lo - gate < 0.02 or gate - hi < 0.02:
+        miss = [f for f in ENDCARDS if not _gate_hit(f, name)]      # 到账漏检
+        fp = [f for f in PLAYS if _gate_hit(f, name)]               # 播放误命中
+        margins = lo - gate >= 0.02 and gate - hi >= 0.02
+        prod = not miss and not fp
+        line = (f"{name}: 闸门={gate} 到账最低={lo:.3f} 播放最高={hi:.3f} "
+                f"余量=({lo - gate:+.3f},{gate - hi:+.3f}) "
+                f"生产判定={'✓' if prod else f'✗ 到账漏检{miss} 播放误命中{fp}'}")
+        print(f"  [{ 'ok  ' if margins and prod else '!!  ' }] {line}")
+        if not (margins and prod):
             bad.append(name)
     return not bad, f"异常闸门: {bad or '无'}"
 
