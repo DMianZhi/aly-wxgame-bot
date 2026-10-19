@@ -27,7 +27,7 @@ from wb import battle, bot, kit  # noqa: F401  (bot 供 scale_delta)
 from wb.kit import log
 
 TH = 0.85
-NAV_WAIT = 2.5              # 点完导航键等页面切换
+NAV_WAIT = 1.4              # 点完导航键等页面切换（2026-10-17: 2.5→1.4，判层会复查）
 UNKNOWN_TOLERATE = 3        # 连续几次 unknown 才认输(关卡页空载帧可达数秒)
 NEAR_TOL = 60               # 命中点与锚点预测的最大距离(超过认为是别的卡)
 DIALOG_WAIT = 15.0          # 点闪击后等对话框/次数提示
@@ -76,7 +76,7 @@ def close_prompt(sc: kit.Screen) -> bool:
     ok = find(sc, "boss_confirm_ok")        # 提示层上它是唯一的绿键(实测 0.96)
     if ok is None:
         log("提示层上没看到确认键(可能在淡入/淡出)，稍后再看")
-        kit.nap(1.5)
+        kit.nap(0.8)
         ok = find(sc, "boss_confirm_ok")
     if ok is None:
         log("提示层上始终没有确认键 → 放弃关闭")
@@ -84,7 +84,7 @@ def close_prompt(sc: kit.Screen) -> bool:
         return False
     sc.click(ok, "确认(关掉次数已耗尽提示)")
     if not sc.dry:
-        kit.nap(2.0)
+        kit.nap(1.1)
     return True
 
 
@@ -197,7 +197,7 @@ def _close_dialog_quiet(sc: kit.Screen) -> None:
     x = find(sc, "sweep_close", 0.90) or find(sc, "gd_close", 0.90)
     if x is not None:
         sc.click(x, "关闭闪击对话框")
-        kit.nap(1.5)
+        kit.nap(0.8)
     else:
         log("[warn] 对话框上找不到关闭 X → 留证(可能残留, 下轮 ensure 会处理)")
         sc.shot("dialog_no_x")
@@ -248,7 +248,7 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
                 x = find(sc, "sweep_close", 0.90)
                 if x is not None:
                     sc.click(x, "关闭体力不足弹窗")
-                    kit.nap(1.5)
+                    kit.nap(0.8)
                 return True
             kit.nap(1.0)
         if na is not None:
@@ -259,12 +259,15 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
             log("未出现闪击对话框，放弃本轮")
             sc.shot("nodialog")
             return False
-        # ⚠ 难度闸门: 对话框标题必须是**本卡的**(如「闪击-陨石陷阱 极难」) ——
-        #   「极难」页签没点上时弹的可能是普通难度的对话框, 闪了就是白花体力。
-        #   dlg_tpl 含卡名+难度, 别的对话框配不上(2026-10-10 加, 三卡通用)。
+        # ⚠ 对话框闸门: 标题必须是**本卡的**(如「闪击-陨石陷阱 极难」) —— 点错卡时弹的是
+        #   别的卡的对话框, 闪了就是白花体力。
+        #   实测(758x1397 三张对话框真帧): 本卡 0.93~0.94 / 别的卡 0.59~0.65, 分得很开。
+        #   ☠ 但**它认不出难度**: 模板里只有卡名(「闪击-导弹猎场」)，没有「简单/普通/困难/极难」
+        #   那几个字 —— 所以难度必须在点闪击**之前**自己选好并校验(before_flash)，
+        #   别把这里当难度闸门(2026-10-18 纠正: 旧注释这么写过，是错的)。
         dt = find(sc, dlg_tpl, TH)
         if dt is None:
-            log(f"⚠ 对话框标题不是本卡极难({dlg_tpl} 未命中) → 关掉放弃(不闪错难度)")
+            log(f"⚠ 对话框标题不是本卡({dlg_tpl} 未命中) → 关掉放弃(不闪错卡)")
             sc.shot("wrong_dialog")
             _close_dialog_quiet(sc)
             return False
@@ -278,7 +281,7 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
         log("闪击对话框上找不到「闪击」键(mh_dlg_go)")
         return False
     sc.click(go, "闪击(确认，次数/体力=游戏默认)")
-    kit.nap(3.0)
+    kit.nap(1.7)
 
     # ⚠ 必须等「真的进局」再开打: 点了闪击但被吞/被拒时仍停在卡页 —— 直接进
     #   fight() 会在卡页上盲点技能坐标, 且 out_of_battle 立刻数满「连续 3 次在卡页」
@@ -298,7 +301,7 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
             x = find(sc, "sweep_close", 0.90)
             if x is not None:
                 sc.click(x, "关闭体力不足弹窗")
-                kit.nap(1.5)
+                kit.nap(0.8)
             return True
         kit.nap(1.0)
     if not entered:

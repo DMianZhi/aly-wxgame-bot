@@ -113,7 +113,7 @@ def close_panel(sc) -> bool:
     if h is None:
         return False
     sc.click(h, "关闭社区奖励面板")
-    kit.nap(1.6)
+    kit.nap(0.9)
     return True
 
 
@@ -144,7 +144,7 @@ def claim_rows(sc, n: int = 2) -> int:
         if hit is None:
             break
         sc.click(hit, f"领取#{done + 1}")
-        kit.nap(2.0)
+        kit.nap(1.1)
         if kit.claim_if_present(sc):        # 可能弹「恭喜获得」
             kit.nap(1.0)
         used.append(hit[1])
@@ -181,7 +181,7 @@ def wx_circle_page(wx) -> bool:
     #   最多 3 轮, 仍失败才留证收手。
     for rnd in range(3):
         wx.click_at(*TAB_CIRCLE_WX, "游戏圈页签" if rnd == 0 else f"游戏圈页签(重试{rnd})")
-        kit.nap(1.8)
+        kit.nap(1)
         # 先滚回 feed 顶部: 上一轮可能把 feed 停在半路, 而**已赞的图标会变红** ——
         # 灰空心的 wx_like 就一个都匹配不到, 会把「feed 已加载」误判成「没加载」。
         _wheel(wx, 12 if rnd == 0 else 5, pause=1.2)
@@ -189,7 +189,7 @@ def wx_circle_page(wx) -> bool:
             # 评论图标不会因点赞变色, 拿它当备用判据（任一命中即认为 feed 已就绪）
             if wx.find("wx_like", TH_WX) or wx.find("wx_comment", TH_WX):
                 return True
-            kit.nap(1.4)
+            kit.nap(0.8)
         kit.log(f"⚠ 第 {rnd + 1} 轮仍未见 feed(页签可能没切过去) → 重新点页签再试")
     wx.shot("cr_circle_fail")
     return False
@@ -207,7 +207,7 @@ def wx_likes(wx, want: int = MIN_LIKES) -> int:
         h = wx.find("wx_like", TH_WX)
         if h is not None and (prev_y is None or abs(h[1] - prev_y) > 60):
             wx.click(h, f"点赞#{done + 1}")
-            kit.nap(1.6)
+            kit.nap(0.9)
             prev_y, done = h[1], done + 1
             if done >= want:
                 return done
@@ -239,7 +239,7 @@ def wx_comment(wx, text: str = COMMENT_TEXT) -> bool:
         wx.shot("cr_cmt_send_fail")
         return False
     wx.click(send, "发送评论")
-    kit.nap(2.0)
+    kit.nap(1.1)
     # ⚠ 位置守卫: 抽屉的 X 在 y≈175, 而**窗口自身的 X 在 y≈56** —— 发完评论后抽屉常
     #   自动收起, 此时 find 会以 0.915 命中最像的「窗口关闭键」, 一点就把整个微信游戏
     #   窗口关掉(实测复现: 之后所有抓帧全黑)。y>100 直接排除掉它。
@@ -263,13 +263,13 @@ def wx_gift_center(wx) -> bool:
         kit.log("[warn] 右栏找不到「去领取」")
         return False
     wx.click(hit, "去领取")
-    kit.nap(2.6)
+    kit.nap(1.4)
     got = None
     for tpl, label in (("wx_gift_claim", "领取"), ("wx_gift_all", "一键领取")):
         got = wx.wait(tpl, 6, th=TH_WB)
         if got is not None:
             wx.click(got, f"礼包中心-{label}")
-            kit.nap(2.0)
+            kit.nap(1.1)
             break
     if got is None:
         wx.shot("cr_gift_claim_fail")
@@ -312,7 +312,7 @@ def run(sc, args) -> bool:
     # 面板会停在上次的页签(它记得状态) → 先无条件切回「游戏圈」页, 否则下面判的是
     # 「添加桌面」那页的行, 点赞/评论任务会被当成「已完成」而静默跳过
     sc.click_base(*TAB_CIRCLE, "切换「游戏圈」页签")
-    kit.nap(1.6)
+    kit.nap(0.9)
 
     need_like = row_state(sc, 0) == "go"
     need_cmt = row_state(sc, 1) == "go"
@@ -330,7 +330,7 @@ def run(sc, args) -> bool:
             kit.log("[warn] 游戏圈任务没全部达成, 仍继续尝试领奖")
         if not wxcircle.launch_game_lnk():
             kit.log("[warn] 桌面快捷方式不在, 请手动切回游戏")
-        kit.nap(3.0)
+        kit.nap(1.7)
         close_panel(sc)
         if not open_panel(sc):       # 重开面板才会刷新出「领取」
             return False
@@ -338,7 +338,7 @@ def run(sc, args) -> bool:
     if not args.extra.get("skip_claim"):
         kit.log(f"游戏圈页领取 {claim_rows(sc, 2)} 个")
         sc.click_base(*TAB_DESK, "切换「添加桌面」页签")
-        kit.nap(1.8)
+        kit.nap(1)
         if claim_rows(sc, 1) == 0:
             kit.log("[warn] 「添加桌面」页没找到可领的「领取」")
 

@@ -175,13 +175,13 @@ def enter_stair(sc: kit.Screen) -> bool:
         if e is None:
             if st == STAGE:          # 关卡页横幅美术还没渲染出来 → 等下一圈再判
                 log("关卡页横幅未就绪(美术加载中) → 等待重判")
-                kit.nap(2.0)
+                kit.nap(1.1)
                 continue
             log(f"找不到入口({what})")
             sc.shot("fail_stair_entry")
             return False
         sc.click(e, f"{what}{'' if i == 0 else f'(第{i + 1}次)'}")
-        kit.nap(2.2)      # 让页面切过去，下一圈再判层（丢点击也能自愈重试）
+        kit.nap(1.2)      # 让页面切过去，下一圈再判层（丢点击也能自愈重试）
     log(f"进逐星长阶页失败(停在 {state(sc)})")
     sc.shot("fail_enter_stair")
     return False

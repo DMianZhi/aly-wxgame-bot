@@ -52,7 +52,7 @@ def _claim_in_panel(sc: kit.Screen) -> bool:
             sc.click(x, "关面板")
         return False
     sc.click(hits[0], f"领取(第 1 行, 共 {len(hits)} 行可领)")
-    kit.nap(3.0)
+    kit.nap(1.7)
     # 恭喜弹窗(可能连续多个) → 逐个领取, 最多 4 个
     claimed = 0
     for _ in range(4):
@@ -61,7 +61,7 @@ def _claim_in_panel(sc: kit.Screen) -> bool:
             break
         sc.click(c, "恭喜获得-领取")
         claimed += 1
-        kit.nap(2.0)
+        kit.nap(1.1)
     # 关面板
     x = sc.find("sweep_close", 0.90)
     if x:
@@ -81,12 +81,12 @@ def claim_once(sc: kit.Screen) -> bool:
     sc.click(entry, "顶栏「奖励」图标")
     if sc.dry:
         return False
-    kit.nap(2.5)
+    kit.nap(1.4)
     if sc.find_all(CLAIM_TPL, max_hits=8) or sc.find("sweep_close", 0.90):
         return _claim_in_panel(sc)
     log("奖励面板没开(领取键与 X 都不在) → 再点一次入口")
     sc.click(entry, "顶栏「奖励」图标(重试)")
-    kit.nap(2.5)
+    kit.nap(1.4)
     if sc.find_all(CLAIM_TPL, max_hits=8) or sc.find("sweep_close", 0.90):
         return _claim_in_panel(sc)
     log("面板还是没开 → 留证放弃")

@@ -46,8 +46,8 @@ SKILL_FIRST_X = 3.5         # 进局先等 3.5s 再点第一下(比闪击的 0.5
                             # 超限局开场前 3~4s 是进场动画+计分板，早点是空点
 NUKE_FIRST_X = 6.0          # 第一次爆弹同样延后(等开场动画+技能先手)
                             # 用户反馈(2026-10-11): 爆弹和技能初始点击太早
-NAV_WAIT = 2.5              # 导航点击后等画面稳定
-SWITCH_WAIT = 2.0           # 点切换键后等名条刷新
+NAV_WAIT = 1.4              # 导航点击后等画面稳定（2026-10-17: 2.5→1.4，判层会复查）
+SWITCH_WAIT = 0.8           # 点切换键后等名条刷新（名条 diff 会验，不动就补点重试）
 BOSS_TOTAL = 6              # 每站 6 个 boss(环状切换, 6 场全覆盖)
 ROI_NAME = (90, 317, 300, 53)    # 名条**文字区**(刺针·XX; 不含右侧动态人数条)
 ROI_DIFF_TH = 0.030         # 名条 diff 阈值。实测(窄ROI): 同boss跨帧 0.008~0.021,
@@ -266,7 +266,7 @@ def fight_one(sc: kit.Screen) -> bool:
         log("点超限挑战后没出确认弹窗(可能已在战斗或按钮没点到)")
         return False
     sc.click(go, "挑战(确认弹窗)")
-    nap(3.0)
+    nap(1.7)
 
     def out_of_battle(s) -> int:
         if _find(s, "hyper_chal", 0.90) is not None:
@@ -294,12 +294,12 @@ def fight_settle(sc: kit.Screen) -> bool:
         nx = _find(sc, "boss_result_next", 0.90)
         if nx is not None:
             sc.click(nx, "继续(残留结算页)")
-            nap(2.5)
+            nap(1.4)
             continue
         back = _find(sc, kit.BACK_KEY, 0.90)
         if back is not None:
             sc.click(back, "返回(收尾)")
-            nap(1.5)
+            nap(0.8)
     return False
 
 

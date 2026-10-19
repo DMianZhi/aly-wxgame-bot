@@ -99,7 +99,7 @@ def ensure_mode(sc: kit.Screen, mode: str) -> bool:
             log(f"未找到切换器目标 {tgt}（当前模式={cur}）")
             return False
         sc.click(hit, f"切换器 → {mode}")
-        kit.nap(2.5)
+        kit.nap(1.4)
     return detect_mode(sc) == mode
 
 
@@ -112,12 +112,12 @@ def open_panel(sc: kit.Screen) -> bool:
         hit = sc.find("stage_sweep", 0.90)
         if hit is not None:
             sc.click(hit, "快速扫荡")
-            kit.nap(2.5)
+            kit.nap(1.4)
             continue
         hit = sc.find("stage_btn", 0.90)
         if hit is not None:
             sc.click(hit, "闯关模式")
-            kit.nap(3.0)
+            kit.nap(1.7)
             continue
         log("既不在首页也不在关卡页，导航失败")
         return False
@@ -190,7 +190,7 @@ def select_tab4(sc: kit.Screen) -> bool:
         return True
     # 未选中(或几何说选中的是别的星) → 点 4星 槽位(点已选中的页签=无操作, 幂等)
     sc.click_at(slot_x, _bot.ref_to_client(*TAB4_SLOT, sc.w, sc.h)[1], "4星材料")
-    kit.nap(2.0)
+    kit.nap(1.1)
     geo = _selected_tab_center(sc)
     ok = geo is not None and abs(geo[0] - slot_x) <= TAB_SLOT_TOL
     if not ok:
@@ -212,7 +212,7 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
         hit = sc.find("jump_no", AD_TH)
         if hit is not None:
             sc.click(hit, "跳过卡弹窗 → 不使用")
-            kit.nap(1.5)
+            kit.nap(0.8)
             continue
         if sc.find("ad_rewarded", AD_TH) is not None:
             close = sc.find("ad_close", 0.93)
@@ -220,17 +220,17 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
                 sc.click(close, "关闭广告")
             else:
                 sc.click_at(sc.w - 55, 125, "关闭广告(右上固定位兑底)")
-            kit.nap(1.5)
+            kit.nap(0.8)
             if sc.find("ad_rewarded", AD_TH) is None:
                 return True
         if sc.dry:
             return False
-        kit.nap(2.0)
+        kit.nap(1.1)
     log("广告等待超时")
     # 超时兑底：所有变体都没命中（广告又换皮）时，盲点右上角关闭位，复查是否已回到游戏
     for _ in range(2):
         sc.click_at(sc.w - 55, 125, "广告超时兑底→右上关闭")
-        kit.nap(1.5)
+        kit.nap(0.8)
         if (sc.find("sweep_close", 0.93) is not None
                 or sc.find("sweep_done", DONE_TH) is not None):
             log("兑底关闭广告成功（已回到游戏）")
@@ -244,7 +244,7 @@ def close_overlay(sc: kit.Screen) -> bool:
         if sc.find(OVERLAY_SIG, DONE_TH) is None:
             return True
         sc.click_base(BLANK[0], BLANK[1], "弹层空白处(关弹层)")
-        kit.nap(1.5)
+        kit.nap(0.8)
     ok = sc.find(OVERLAY_SIG, DONE_TH) is None
     log(f"弹层关闭 → {ok}")
     return ok
@@ -283,7 +283,7 @@ def select_material(sc: kit.Screen, mat) -> bool:
     x, y = MAT_ICONS[min(idx, 4) - 1]
     log(f"选材料类型 #{idx}（计数最少）({x},{y})")
     sc.click_base(x, y, f"材料类型#{idx}")
-    kit.nap(2.0)
+    kit.nap(1.1)
     return True
 
 
@@ -331,7 +331,7 @@ def close_panel(sc: kit.Screen) -> None:
         if hit is None:
             break
         sc.click(hit, "关闭扫荡面板(收尾)")
-        kit.nap(2.0)
+        kit.nap(1.1)
     log(f"收尾关面板 → {sc.find('sweep_close', 0.93) is None}")
 
 

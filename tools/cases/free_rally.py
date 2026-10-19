@@ -128,7 +128,7 @@ def enter_rally(sc: kit.Screen) -> bool:
         log(f"「十年集结」金卡已在屏 {card[:2]} score={card[2]:.3f}")
 
     sc.click(card, "「十年集结」金卡")
-    kit.nap(4.0)
+    kit.nap(2.2)
     st = state(sc)
     log(f"点金卡后 → {st}")
     if st == RALLY:
@@ -145,7 +145,7 @@ def do_chest(sc: kit.Screen) -> bool:
             log("找不到右下宝箱(ral_chest)")
             return False
         sc.click(ch, "右下宝箱(带红点)")
-        kit.nap(3.0)
+        kit.nap(1.7)
         st = state(sc)
         log(f"点宝箱后 → {st}")
         if st != CHEST:
@@ -158,14 +158,14 @@ def do_chest(sc: kit.Screen) -> bool:
         log("Lv15 宝箱未命中(箱盖已打开 = 今日已领) → 跳过开箱")
     else:
         sc.click(lv, "Lv15 大宝箱")
-        kit.nap(2.5)
+        kit.nap(1.4)
         c = sc.wait("claim_btn", 6)
         if c is None:
             log("点了 Lv15 但未出现「恭喜获得」→ 可能今日已领，继续后续步骤")
             sc.shot("lv15_noresult")
         else:
             sc.click(c, "领取(恭喜获得)")
-            kit.nap(2.5)
+            kit.nap(1.4)
             again = sc.find("ral_lv15", th=TH)
             if again is None:
                 log("Lv15 领取完成 ✓ (校验: 箱盖已开，ral_lv15 不再命中)")
@@ -179,7 +179,7 @@ def do_chest(sc: kit.Screen) -> bool:
         sc.shot("fail_back")
         return False
     sc.click(bk, "返回(弹窗 → 集结页)")
-    kit.nap(2.5)
+    kit.nap(1.4)
     st = state(sc)
     log(f"返回后 → {st}")
     if st != RALLY:
@@ -197,7 +197,7 @@ def do_danmu(sc: kit.Screen) -> bool:
             log("找不到「发弹幕」(ral_wish)")
             return False
         sc.click(ws, "发弹幕")
-        kit.nap(2.5)
+        kit.nap(1.4)
         st = state(sc)
         log(f"点发弹幕 → {st}")
         if st != DANMU:
@@ -211,7 +211,7 @@ def do_danmu(sc: kit.Screen) -> bool:
         sc.shot("fail_send")
         return False
     sc.click(sd, "发送(第 1 条)")
-    kit.nap(3.0)
+    kit.nap(1.7)
     st = state(sc)
     log(f"发送后 → {st}")
     if st == RALLY:
@@ -232,7 +232,7 @@ def back_home(sc: kit.Screen) -> bool:
         log("找不到「返回」")
         return False
     sc.click(bk, "返回(集结页 → 首页)")
-    kit.nap(3.0)
+    kit.nap(1.7)
     st = state(sc)
     log(f"返回后 → {st}")
     return st == HOME
@@ -258,7 +258,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         nh = sc.find(kit.HOME_NAV, 0.90)
         if nh is not None:
             sc.click(nh, "未知页 → 点「回首页」直达键")
-            kit.nap(1.5)
+            kit.nap(0.8)
         if state(sc) == UNKNOWN:
             log("当前是未知页面 → 中止")
             sc.shot("unknown")

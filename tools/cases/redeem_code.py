@@ -227,7 +227,7 @@ def batch_copy(sc, wait: float = 8.0) -> list[str]:
     except Exception:
         pass
     sc.click_at(*_t(XY_BATCH_COPY), "批量复制")
-    nap(1.5)
+    nap(0.8)
     sc.click_at(*_t(XY_COPY_SELECTED), "复制所选内容(今日失效)")
     end = time.time() + wait
     while time.time() < end:
@@ -273,7 +273,7 @@ def ensure_code_page(sc) -> bool:
             # ⚠ 入口恒在**左栏**，不能用 _t()（双栏时 _t 会加 +728 跑到右栏）
             sc.click_at(*XY_HOME_CODE_ENTRY, tag + "(基准)")
         for _ in range(12):                  # 最多等 ~24s（冷启动后小程序还在渲染）
-            nap(2.0)
+            nap(1.1)
             if sc.find("rj_expire_tag") is not None:
                 return True
         log("⚠ 已点入口但 24s 内没看到「今晚失效」标签 → 再试一次")
@@ -288,9 +288,9 @@ def _g(xy: tuple[int, int], sc) -> tuple[int, int]:
 def open_redeem(sc) -> bool:
     """首页 → 齿轮(设置) → 兑换。返回是否打开兑换码弹窗。"""
     sc.click_at(*_g(XY_SETTING, sc), "设置(齿轮)")
-    nap(2.5)
+    nap(1.4)
     sc.click_at(*_g(XY_EXCHANGE, sc), "兑换")
-    nap(2.5)
+    nap(1.4)
     return True
 
 
@@ -309,7 +309,7 @@ def close_popups(sc) -> None:
     hit = sc.find("claim_btn", 0.90)
     if hit:
         sc.click(hit, "结果：领取(恭喜获得)")
-        nap(1.5)
+        nap(0.8)
         return
     if sc.find_any(("rd_invalid_tag", "rd_repeat_tag"), 0.85)[0]:
         sc.click_at(*_g(XY_CONFIRM, sc), "结果：确认(兑换失败提示层)")
@@ -338,7 +338,7 @@ def redeem_one(sc, code: str, idx: int) -> bool:
     sc.click_at(*_g(XY_INPUT_DONE, sc), "输入弹窗「完成」")
     nap(1.0)
     sc.click_at(*_g(XY_CONFIRM, sc), f"兑换「{code}」")
-    nap(2.5)
+    nap(1.4)
     ok = sc.dry or sc.find("claim_btn", 0.90) is not None
     sc.shot(f"redeem_{idx}_{code}_result")          # 留证结果弹层（成功/无效）
     close_popups(sc)

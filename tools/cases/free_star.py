@@ -52,7 +52,7 @@ def goto_exchange_page(sc: kit.Screen) -> bool:
             log("[dry] 计划: 点首页「寻宝」→ 等寻宝页 → 点底部「兑换」页签")
             return True
         sc.click(nav, "首页·寻宝")
-        kit.nap(2.5)
+        kit.nap(1.4)
         if sc.find("treasure_help") is None:
             log("点「寻宝」后没进寻宝页")
             return False
@@ -65,7 +65,7 @@ def goto_exchange_page(sc: kit.Screen) -> bool:
         log("[dry] 计划: 点底部「兑换」页签 → 进兑换页")
         return True
     sc.click(tab, "底部·兑换页签")
-    kit.nap(2.5)
+    kit.nap(1.4)
     ok = sc.find("ex_shoptext") is not None
     log("已进入兑换页" if ok else "未进入兑换页")
     return ok
@@ -115,7 +115,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             done += 1
         else:
             break
-        kit.nap(1.5)
+        kit.nap(0.8)
     log(f"收尾: 完成 {done} 次; 状态={'兑换页' if sc.find('ex_shoptext') else '非兑换页'}")
     return done > 0
 

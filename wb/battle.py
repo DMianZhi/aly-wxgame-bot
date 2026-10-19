@@ -150,7 +150,7 @@ def fight(sc, out_of_battle: Callable, *, skill_xy: tuple = SKILL_XY,
             revives += 1
             log(f"阵亡 → 复活(钻石20) {rv}")
             sc.click(rv, "复活")
-            nap(2.2)
+            nap(1.2)
             next_skill = time.time() + SKILL_FIRST   # 复活后 0.5s 补一次技能
             hits = 0
             tick = 0                                # 下轮必须复查是否还在局内，才允许再点技能
@@ -159,14 +159,14 @@ def fight(sc, out_of_battle: Callable, *, skill_xy: tuple = SKILL_XY,
             ok = find(sc, "boss_equipup_ok") or eq
             log(f"装备UP选择弹窗 → 确认(取默认选中项) {ok}")
             sc.click(ok, "装备UP-确认")
-            nap(2.5)
+            nap(1.4)
             hits = 0
             tick = 0                                # 同上: 弹窗处理后先复查是否还在局内
         elif nx is not None:
             rounds += 1
             log(f"结算页 → 继续 {nx}  (第 {rounds} 轮)")
             sc.click(nx, "继续")
-            nap(3.5)
+            nap(1.9)
             next_skill = time.time() + SKILL_FIRST   # 新一轮开始，0.5s 后点技能
             hits = 0                            # 防抖计数清零
             tick = 0                            # 同上: 结算后先复查是否还在局内，别盲点技能

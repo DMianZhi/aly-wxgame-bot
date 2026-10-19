@@ -76,7 +76,7 @@ def handle_reward(sc: kit.Screen, idx: int) -> bool:
             if el - last_close >= CLOSE_RETRY_GAP:
                 sc.click(adc, "广告关闭" + ("" if adr is not None else "(兜底)"))
                 last_close = el
-        kit.nap(1.5)
+        kit.nap(0.8)
 
     log(f"第{idx}轮 等待奖励超时")
     sc.shot(f"explore_fail_reward{idx}")
@@ -119,11 +119,11 @@ def close_panels(sc: kit.Screen) -> bool:
     h = sc.find("exp_popup_close")
     if h is not None:
         sc.click(h, "快速探索弹窗X")
-        kit.nap(1.5)
+        kit.nap(0.8)
     h = sc.find("exp_close")
     if h is not None:
         sc.click(h, "星际探索面板X")
-        kit.nap(2.0)
+        kit.nap(1.1)
     back = sc.find("star_explore") is not None
     log("已回首页" if back else "未确认回到首页")
     return back
@@ -161,7 +161,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         c = sc.wait("claim_btn", 12)
         if c is not None:
             sc.click(c, "恭喜弹窗-领取")
-            kit.nap(2.5)
+            kit.nap(1.4)
 
     done = 0
     for i in range(1, rounds + 1):
@@ -169,7 +169,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         if st == "done":
             done += 1
             log(f"第{i}轮 完成 ({done}/{rounds})")
-            kit.nap(1.5)
+            kit.nap(0.8)
         elif st == "exhausted":
             log(f"停止: 今日快速探索次数已耗尽(共完成 {done} 轮)")
             break

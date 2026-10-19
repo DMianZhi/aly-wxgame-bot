@@ -168,7 +168,7 @@ def enter_page(sc: kit.Screen) -> bool:
             # 「知道了」按钮与「恭喜获得」的「领取」**同款**(在 _claimprobe_t0 上 0.946
             #   假命中) → 不裁按钮模板, 用标题位置 + 固定偏移点(同 free_sweep 的 FREE_BTN_DY)
             sc.click_at(t[0], t[1] + ARMED_OK_DY, "知道了(武装推荐)")
-            kit.nap(2.0)
+            kit.nap(1.1)
             continue
         if p == POPUP:                       # 残留「恭喜获得」: 先领掉
             c = _find(sc, "claim_btn", TH_CLAIM)
@@ -176,7 +176,7 @@ def enter_page(sc: kit.Screen) -> bool:
                 log("恭喜获得弹层上找不到「领取」键")
                 return False
             sc.click(c, "领取(残留弹层)")
-            kit.nap(3.0)
+            kit.nap(1.7)
             continue
         if p == DONE:                        # 残留结算页: 点确定
             ok = _find(sc, "gb_ok")
@@ -184,7 +184,7 @@ def enter_page(sc: kit.Screen) -> bool:
                 log("结算页上找不到「确定」键")
                 return False
             sc.click(ok, "确定(残留结算页)")
-            kit.nap(3.0)
+            kit.nap(1.7)
             continue
         if p == HOME:
             e = _find(sc, "gd_entry")
@@ -193,7 +193,7 @@ def enter_page(sc: kit.Screen) -> bool:
                 sc.shot("fail_entry")
                 return False
             sc.click(e, "战队入口(gd_entry)")
-            kit.nap(3.0)
+            kit.nap(1.7)
             continue
         if p == GUILD:
             b = _find(sc, "gb_entry")
@@ -202,7 +202,7 @@ def enter_page(sc: kit.Screen) -> bool:
                 sc.shot("fail_gb_entry")
                 return False
             sc.click(b, "BOSS征讨(gb_entry)")
-            kit.nap(3.5)
+            kit.nap(1.9)
             continue
         log("未知页面(非首页/战队页/征讨页)，请人工确认")
         sc.shot("unknown_page")
@@ -226,7 +226,7 @@ def claim(sc: kit.Screen) -> bool:
         log("点了钻石 icon 但没等到「恭喜获得」弹层 → 断定领取失败(留证)")
         sc.shot("claim_nopopup")
         return False
-    kit.nap(3.0)
+    kit.nap(1.7)
     t0 = kit.time.time()
     while kit.time.time() - t0 < BACK_WAIT:
         if _find(sc, "gb_go") is not None:
@@ -266,7 +266,7 @@ def finish_result(sc: kit.Screen) -> bool:
         if ok is None:
             break
         sc.click(ok, "确定(挑战完成)")
-        kit.nap(3.0)
+        kit.nap(1.7)
     t0 = kit.time.time()
     while kit.time.time() - t0 < BACK_WAIT:
         if _find(sc, "gb_go") is not None:
@@ -288,7 +288,7 @@ def sortie(sc: kit.Screen) -> bool:
     while kit.time.time() - t0 < START_WAIT:
         if _find(sc, "gb_go") is None:
             break
-        kit.nap(1.5)
+        kit.nap(0.8)
     else:
         log("点了出击但仍在征讨页 → 今日挑战次数可能已用尽(留证)")
         sc.shot("sortie_stuck")

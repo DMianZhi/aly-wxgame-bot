@@ -110,7 +110,7 @@ def close_popup(sc: kit.Screen) -> None:
     if first is None:
         return
     sc.click(first, "关闭弹窗(收尾)")
-    kit.nap(1.5)
+    kit.nap(0.8)
     if not popup_open(sc):
         return
     second = sc.find("sweep_close", th=POPUP_AUX_TH) if first[0] < 730 \

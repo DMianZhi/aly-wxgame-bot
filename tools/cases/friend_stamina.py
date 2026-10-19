@@ -123,7 +123,7 @@ def enter_friend(sc: kit.Screen) -> bool:
             log("发现残留回礼弹窗 → 先收掉")
             if not dismiss_gift(sc):
                 return False
-            kit.nap(1.5)
+            kit.nap(0.8)
             continue
         if st == UNKNOWN:
             # 未知页零点击（项目铁律: 页面认不出来就不许瞎点，免得误买）
@@ -136,7 +136,7 @@ def enter_friend(sc: kit.Screen) -> bool:
             sc.shot("fail_friend_entry")
             return False
         sc.click(e, f"小人 icon(好友入口){'' if i == 0 else f'(第{i + 1}次)'}")
-        kit.nap(2.0)          # 让页面切过去，下一圈再判层（丢点击也能自愈重试）
+        kit.nap(1.1)          # 让页面切过去，下一圈再判层（丢点击也能自愈重试）
     log(f"进好友页失败(停在 {state(sc)})")
     sc.shot("fail_enter_friend")
     return False
@@ -190,7 +190,7 @@ def back_home(sc: kit.Screen) -> bool:
             if not kit.goto_home(sc):
                 return False
             continue
-        kit.nap(2.0)
+        kit.nap(1.1)
     st = state(sc)
     log(f"收尾结束状态 {st}")
     return st == HOME

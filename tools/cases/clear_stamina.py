@@ -81,7 +81,7 @@ def select_tab(sc: kit.Screen, stars: int) -> bool:
         log(f"{stars}星材料 已是选中态(几何)")
         return True
     sc.click_at(sx, sy, f"{stars}星材料")
-    kit.nap(1.8)
+    kit.nap(1)
     geo = _selected_tab_center(sc)
     ok = geo is not None and abs(geo[0] - sx) <= TAB_SLOT_TOL
     log(f"切 {stars}星材料页签 → {'成功' if ok else '未确认(几何)'}")

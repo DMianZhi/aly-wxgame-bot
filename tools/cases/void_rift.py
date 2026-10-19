@@ -119,7 +119,7 @@ def _close_order_sheet(sc: kit.Screen) -> None:
     log("⚠ 检测到充值订单弹窗(误点付费按钮) → 只点其左上角 X 关闭, 绝不碰「确认」")
     sc.shot("wrong_payment_sheet")
     sc.click_base(*ORDER_X, "订单弹窗 X(兜底关闭)")
-    kit.nap(2.0)
+    kit.nap(1.1)
 
 
 PLAN = """[dry] 计划:
@@ -141,7 +141,7 @@ def to_workshop(sc: kit.Screen) -> bool:
             if orphan is not None:
                 log("发现残留的「恭喜获得」弹窗 → 先领取(否则它盖住后续所有按钮)")
                 sc.click(orphan, "残留恭喜弹窗-领取")
-                kit.nap(2.0)
+                kit.nap(1.1)
                 continue
         # 到页判定: **任何** vk_free 命中(含被槽位闸门拒绝的付费钮命中)都说明已在工坊页
         # —— 免费已领时槽位闸门会拒付, 不能拿它当「到没到页」的判据(2026-10-10 修)
@@ -151,11 +151,11 @@ def to_workshop(sc: kit.Screen) -> bool:
         ws = sc.find(SHOP_TPL)
         if ws is not None:                    # 已在虚空裂隙页 → 点秘钥工坊
             sc.click(ws, "秘钥工坊")
-            kit.nap(3.0)
+            kit.nap(1.7)
             continue
         if ent is not None:                   # 在关卡页 → 点虚空裂隙卡
             sc.click(ent, "虚空裂隙卡")
-            kit.nap(4.0)
+            kit.nap(2.2)
             continue
         if kit.is_home(sc):
             if not sc.tap("stage_btn", th=0.90, wait=2.5, label="闯关模式"):
@@ -163,7 +163,7 @@ def to_workshop(sc: kit.Screen) -> bool:
             continue
         if sc.find(BACK_TPL, TH_BACK) is not None:
             sc.click(sc.find(BACK_TPL, TH_BACK), "返回(脱离未知页)")
-            kit.nap(1.8)
+            kit.nap(1)
             continue
         if kit.goto_home(sc):
             continue
@@ -185,7 +185,7 @@ def _claim_popup(sc: kit.Screen) -> int:
             break
         sc.click(c, "恭喜获得-领取")
         n += 1
-        kit.nap(2.0)
+        kit.nap(1.1)
     return n
 
 
@@ -202,7 +202,7 @@ def claim_free(sc: kit.Screen) -> bool:
         sc.shot("vk_nothing")
         return True
     sc.click(free, "免费(槽位锚定)")
-    kit.nap(3.0)
+    kit.nap(1.7)
     # ① **主路径: 先领取**。点免费成功 → 弹「恭喜获得」→ 必须点「领取」。
     #   (2026-10-11 修: 旧版把护栏排在这一步**之前**, 护栏误报时直接 return,
     #    领取被整段跳过 → 弹窗滞留 → 返回全失败)
@@ -231,7 +231,7 @@ def back_home(sc: kit.Screen) -> bool:
         else:
             log("vk_back 模板不中 → 按固定槽位点「返回」")
             sc.click_base(*BACK_SLOT, "返回(槽位兜底)")
-        kit.nap(1.8)
+        kit.nap(1)
     return kit.goto_home(sc)
 
 

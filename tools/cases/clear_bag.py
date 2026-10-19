@@ -112,7 +112,7 @@ def _close_popups(rect, dry: bool, times: int = 2) -> None:
         if _find("stage_btn", rect, 0.90):
             return
         click_xy(POPUP_X[0], POPUP_X[1], 1, (0.4, 0.8), rect, dry)
-        time.sleep(1.6)
+        time.sleep(0.9)
 
 
 def _to_home(rect, dry: bool, tries: int = 4) -> bool:
@@ -124,7 +124,7 @@ def _to_home(rect, dry: bool, tries: int = 4) -> bool:
         h = _find("nav_home", rect, 0.90)
         if h:
             _click(h, rect, dry, "首页")
-        time.sleep(2.0)
+        time.sleep(1.1)
     return bool(_find("stage_btn", rect, 0.90))
 
 
@@ -136,9 +136,9 @@ def _to_warehouse(rect, dry: bool) -> bool:
         h = _find("warehouse_btn", rect, 0.90)
         if h:
             _click(h, rect, dry, "仓库")
-            time.sleep(2.6)
+            time.sleep(1.4)
         else:
-            time.sleep(1.5)
+            time.sleep(0.8)
     return bool(_find("wh_title", rect, 0.90))
 
 
@@ -179,7 +179,7 @@ def _autofuse_round(rect, dry: bool, log, n: int) -> str:
     while time.time() - t0 < 150:             # 等它自己停
         if not _find("eq_stop", rect, 0.90):
             return "fused"
-        time.sleep(1.5)
+        time.sleep(0.8)
     log("    自动合成超时(停止键仍在) → 点停止收尾")
     _goto(rect, "eq_stop", dry, "停止")
     return "timeout"
@@ -249,7 +249,7 @@ def _make_and_claim(rect, dry: bool, log, tag: str) -> bool:
     c = _wait("claim_btn", rect, 12)
     if c:
         _click(c, rect, dry, "恭喜获得-领取")
-        time.sleep(2.0)
+        time.sleep(1.1)
         return True
     log(f"    {tag}: 未见「恭喜获得」(可能没有可合成项)")
     return False
@@ -303,7 +303,7 @@ def clear_if_full(rect, log=print, dry: bool = False, force: bool = False) -> bo
     log("检测到「背包已满」→ 开始清理(三步)")
     if _find("bag_full", rect):
         _click((POPUP_X[0], POPUP_X[1], 1.0), rect, dry, "关闭背包已满弹窗")
-        time.sleep(1.6)
+        time.sleep(0.9)
     if not _to_home(rect, dry):
         log("    未能回到首页, 清理中止")
         return True

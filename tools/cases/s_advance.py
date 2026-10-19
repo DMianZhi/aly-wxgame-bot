@@ -240,7 +240,7 @@ def _dismiss_exp_over(sc: kit.Screen, hit=None) -> None:
         return
     dx, dy = EXP_OVER_ADJ_DXY
     sc.click_base(int(hit[0] + dx), int(hit[1] + dy), "调整材料(取消经验过多提示)")
-    kit.nap(1.5)
+    kit.nap(0.8)
 
 
 STOP_ALL = -3   # refine_row_s → run_tab/run: 「经验过多」→ 停止整个用例(用户口径)

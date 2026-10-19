@@ -132,7 +132,7 @@ def drain_claim(sc: kit.Screen, x0: int, timeout: float = 14.0) -> bool:
             continue
         if not [h for h in sc.find_all("treasure_free", th=TH_ICON) if abs(h[0] - x0) < 40]:
             return True
-        kit.nap(1.5)
+        kit.nap(0.8)
     return False
 
 
@@ -158,10 +158,10 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
         if cbtn is not None:                        # 恭喜获得 → 领取
             if adc is not None:
                 sc.click(adc, "广告关闭")
-                kit.nap(1.5)
+                kit.nap(0.8)
                 continue
             sc.click(cbtn, "领取")
-            kit.nap(1.5)
+            kit.nap(0.8)
             if drain_claim(sc, x0):
                 log(f"{label} 领取完成: 免费icon 已消失(今日剩余次数 -1)")
                 return True
@@ -171,7 +171,7 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
         if adr is not None and adc is not None and adr[2] >= TH_REWARDED:    # 广告播完 → 关
             ad_seen = True
             sc.click(adc, "广告关闭")
-            kit.nap(2.0)
+            kit.nap(1.1)
             continue
         if adc is not None and kit.time.time() - t0 >= kit.AD_FALLBACK_AT:
             # ⭐ 2026-10-15 实测（用户反馈「有卡流程了」）: 「已获得奖励」走**字形路径**时
@@ -182,14 +182,14 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
             log(f"  「已获得奖励」分数长期不足(adr={adr_s}) → 仅凭「关闭」关广告")
             ad_seen = True
             sc.click(adc, "广告关闭(兜底)")
-            kit.nap(2.0)
+            kit.nap(1.1)
             continue
         if not page and adc is None and adr is None:
             # 页面被全屏广告/弹层盖住 —— 千万别在这里点屏幕:
             # 实测广告播放中 ad_close 可能检不到，盲点会点到广告内容。
             if kit.time.time() - t0 > 60 and not ad_seen:
                 log("[warn] 广告已 >60s 仍未出现「已获得奖励」，继续等")
-            kit.nap(2.0)
+            kit.nap(1.1)
             continue
         # 广告已关、寻宝页回来了 → 改版流程: 卡上出现**金色宝箱**, 点它开箱
         if ad_seen and page:
@@ -197,9 +197,9 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
             if chest is not None:
                 log(f"金色宝箱出现 ({chest[0]},{chest[1]}) → 点击开箱")
                 sc.click_at(chest[0], chest[1], "宝箱(开箱)")
-                kit.nap(2.0)
+                kit.nap(1.1)
                 continue
-        kit.nap(2.0)
+        kit.nap(1.1)
 
     log(f"{label} 流程超时")
     sc.shot(f"fail_{label}")
@@ -232,7 +232,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         else:
             log(f"{label} 未完成，停止后续(避免重复消费)")
             break
-        kit.nap(1.5)
+        kit.nap(0.8)
 
     left = sc.find_all("treasure_free", th=TH_ICON)
     log(f"收尾: 剩 {len(left)} 个免费 icon {[(h[0], round(h[2], 3)) for h in left]} "

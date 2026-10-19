@@ -89,7 +89,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             break
         done += 1
         if not sc.dry:
-            kit.nap(2)
+            kit.nap(1.1)
     log(f"完成 {done}/{rounds} 轮")
     return done > 0
 

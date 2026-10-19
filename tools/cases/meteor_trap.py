@@ -91,7 +91,7 @@ def click_hard(sc: kit.Screen) -> bool:
     if h is not None and h[2] > 0:
         sc.click(h, "陨石陷阱·极难页签")
         if not sc.dry:
-            kit.nap(2.0)
+            kit.nap(1.1)
         return True
     # 模板不中 → 标题锚定 + 偏移的预测点(页签无消耗, 点错也只是点在卡1标题附近空白)
     t = actcard.find(sc, TITLE_TPL)
@@ -104,7 +104,7 @@ def click_hard(sc: kit.Screen) -> bool:
     if sc.dry:
         return True
     sc.click_at(pred[0], pred[1], "陨石陷阱·极难页签(预测点)")
-    kit.nap(2.0)
+    kit.nap(1.1)
     h2 = pick_hard(sc)
     if h2 is not None and h2[2] > 0:
         log("点完复查: 极难页签已选中 ✓")

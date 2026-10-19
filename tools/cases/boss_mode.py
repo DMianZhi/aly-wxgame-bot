@@ -36,7 +36,7 @@ from wb.kit import log  # noqa: E402
 
 TH = 0.85
 FIGHT_TIMEOUT = 480         # 单站(闪击3次)最长等待: 每轮 40~80s + 加载缓冲(自检会改小)
-STATION_WAIT = 3.0          # 点空间站后等进站
+STATION_WAIT = 1.7          # 点空间站后等进站（2026-10-17: 3.0→1.7，判层会复查）
 STATIONS = {
     "pegasus": ("boss_stn_pegasus", "战机"),
     "drago":   ("boss_stn_drago",   "装甲"),
@@ -141,12 +141,12 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
             ok = _find(sc, "boss_confirm_ok", 0.80)   # 弹窗已在=确认键必是它，阈值可放宽
             if ok is None:                             # 弹窗淡入淡出中，再观察一轮
                 log("提示弹窗上没看到确认键(可能在淡出)，继续观察")
-                kit.nap(1.5)
+                kit.nap(0.8)
                 continue
             sc.click(ok, "确认(关掉提示弹窗)")
             if sc.dry:
                 break
-            kit.nap(2.0)
+            kit.nap(1.1)
         elif p == "station":                       # 已在某站内 → 先返回列表再选目标站
             back = _find(sc, "boss_back")
             if back is None or back[0] < 0.6 * sc.w:
@@ -155,7 +155,7 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
             sc.click(back, "返回(BOSS列表)")
             if sc.dry:
                 break
-            kit.nap(2.5)
+            kit.nap(1.4)
         elif p == "bosslist":
             st = _find(sc, tpl)
             if st is None:
@@ -175,14 +175,14 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
                 log("关卡页找不到 BOSS 模式入口")
                 return False
             sc.click(sb, "BOSS模式(stage_boss)")
-            kit.nap(3.0)
+            kit.nap(1.7)
         elif p == "home":
             btn = _find(sc, "stage_btn")
             if btn is None:
                 log("首页找不到「闯关模式」入口")
                 return False
             sc.click(btn, "闯关模式(stage_btn)")
-            kit.nap(2.5)
+            kit.nap(1.4)
         else:
             log("未知页面(非首页/关卡页/BOSS列表/站内)，请人工确认")
             sc.shot(f"unknown_{key}")
@@ -239,7 +239,7 @@ def one_station(sc: kit.Screen, key: str) -> bool:
         log(f"{name}: 「今日可攻打次数已耗尽」→ 关掉提示，跳过本站")
         if ok is not None:
             sc.click(ok, "确认(次数耗尽提示)")
-            kit.nap(2.0)
+            kit.nap(1.1)
         return False
     if go is None:
         log("未出现闪击对话框，放弃本站")
@@ -248,14 +248,14 @@ def one_station(sc: kit.Screen, key: str) -> bool:
     # 留证: 闪击对话框里选了几次(游戏默认 3 次不动) —— 事后可回看截图核对场次
     sc.shot(f"flash_dialog_{key}")
     sc.click(go, "闪击(确认，次数=游戏默认)")
-    kit.nap(2.5)
+    kit.nap(1.4)
 
     ok = _find(sc, "boss_confirm_ok", 0.90)     # 0.90 排除装备UP弹窗那个绿键(0.898)
     if ok is not None:
         sc.shot(f"diamond_confirm_{key}")           # 留证: 钻石确认弹窗上的单价/数量
         log(f"钻石确认弹窗「是否使用钻石进入战斗?」→ 确认 {ok}")
         sc.click(ok, "确认(使用钻石)")
-        kit.nap(3.0)
+        kit.nap(1.7)
     else:
         log("未出现钻石确认弹窗(可能免费/次数已含)")
 
@@ -266,7 +266,7 @@ def one_station(sc: kit.Screen, key: str) -> bool:
         if _find(sc, "boss_flash") is None:
             started = True
             break
-        kit.nap(1.5)
+        kit.nap(0.8)
     if not started:
         log(f"{name}: 确认后仍在站内页 → 判定未进入战斗(次数已用尽?)，跳过")
         sc.shot(f"nostart_{key}")
@@ -297,7 +297,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     ok: dict[str, bool] = {}
     for k in keys:
         ok[k] = one_station(sc, k)
-        kit.nap(2.0)
+        kit.nap(1.1)
     log("汇总: " + ", ".join(f"{STATIONS[k][1]}={'完成' if v else '未完成'}" for k, v in ok.items()))
     return all(ok.values())
 

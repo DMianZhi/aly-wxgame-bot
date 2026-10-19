@@ -52,7 +52,7 @@ def goto_turn_page(sc: kit.Screen) -> bool:
             log("[dry] 计划: 点首页「寻宝」→ 点底部「转盘」页签")
             return True
         sc.click(nav, "首页·寻宝")
-        kit.nap(2.0)
+        kit.nap(1.1)
 
     tab = sc.find("turn_tab")
     if tab is None:
@@ -62,7 +62,7 @@ def goto_turn_page(sc: kit.Screen) -> bool:
         log("[dry] 计划: 点底部「转盘」页签 → 进转盘页")
         return True
     sc.click(tab, "底部·转盘页签")
-    kit.nap(2.5)
+    kit.nap(1.4)
     ok = sc.find("turn_refresh") is not None
     log("已进入转盘页" if ok else "未进入转盘页")
     return ok
@@ -132,7 +132,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             done += 1
         else:
             break
-        kit.nap(1.5)
+        kit.nap(0.8)
     log(f"收尾: 完成 {done} 次; 状态={'转盘页' if sc.find('turn_refresh') else '非转盘页'}")
     return done > 0
 

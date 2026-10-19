@@ -122,7 +122,7 @@ def to_home(sc: kit.Screen, tries: int = 5) -> bool:
         c = sc.find("nav_home", TH_KEY)
         if c is not None:
             sc.click(c, f"首页(第{i + 1}次)")
-            kit.nap(1.8)
+            kit.nap(1)
         else:
             kit.nap(1.2)
     return is_home(sc)
@@ -208,7 +208,7 @@ def pick_mate(sc: kit.Screen) -> bool:
     row0 = row_strip(sc, target).astype("int16")
     for x in (400, 300, 600, 480):
         sc.click_base(x, target, f"选机友行 基准y={target}")
-        kit.nap(1.5)
+        kit.nap(0.8)
         d = float(np.abs(row_strip(sc, target).astype("int16") - row0).mean())
         log(f"    行区变化={d:.1f}")
         if d > 3 or sc.dry:
@@ -437,7 +437,7 @@ def do_match(sc: kit.Screen, timeout: float = 55.0) -> bool:
         if not sc.find('prep_title', TH_KEY):
             log(f'  [{kit.now() - t0:.0f}s] 已离开战前准备页 → 进局')
             return True
-        kit.nap(2.0)
+        kit.nap(1.1)
     log(f'  ✗ {timeout:.0f}s 仍在战前准备页（匹配没找到对手？）')
     return False
 

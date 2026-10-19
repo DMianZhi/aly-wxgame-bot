@@ -86,7 +86,7 @@ def click_hard(sc: kit.Screen) -> bool:
     if h[2] > 0:
         sc.click(h, "激光迷宫·极难页签")
         if not sc.dry:
-            kit.nap(2.0)
+            kit.nap(1.1)
     else:
         sc.click(h, "激光迷宫·极难页签(预测点)")
     return True

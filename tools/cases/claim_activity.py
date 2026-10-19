@@ -48,7 +48,7 @@ def claim_once(sc: kit.Screen) -> bool:
     sc.click(entry, "顶栏「活跃度」图标")
     if sc.dry:
         return False
-    kit.nap(2.5)
+    kit.nap(1.4)
     btn = sc.find(CLAIM_TPL)
     if btn is None:
         log("「一键领取」不可点(无可领/已领完) → 留证收工")
@@ -58,7 +58,7 @@ def claim_once(sc: kit.Screen) -> bool:
             sc.click(x, "关面板")
         return False
     sc.click(btn, "一键领取")
-    kit.nap(3.0)
+    kit.nap(1.7)
     claimed = 0
     for _ in range(4):
         c = sc.find("claim_btn")
@@ -66,7 +66,7 @@ def claim_once(sc: kit.Screen) -> bool:
             break
         sc.click(c, "恭喜获得-领取")
         claimed += 1
-        kit.nap(2.0)
+        kit.nap(1.1)
     x = sc.find("sweep_close", 0.90)
     if x:
         sc.click(x, "关面板")
