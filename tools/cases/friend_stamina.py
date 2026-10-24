@@ -76,12 +76,18 @@ def state(sc: kit.Screen) -> str:
 
     顺序要紧: 回礼弹窗只压中屏，好友页的 fr_counter / fr_onekey 在弹窗下依然满血命中
     → 必须先把弹窗挑出来。首页标志只能用 stage_btn（nav_home 在子页也命中）。
+
+    ⚠ 2026-10-25 实跑翻车（`当前是认不出的页面 → 中止`，截图 `_friend_fail_unknown_page.png`
+      明明是好友页）: 根因在 `wb/bot.py::match_adaptive` 的「缺席快判」—— 窗口 809x1516 时
+      fr_counter 在首选拉伸候选上只有 0.5895 < 快判线 0.60 → 判缺席（原生候选其实 0.958）。
+      已在 bot.py 修（快判后再验一次原生候选）。这里再加一道**冗余判据**: 一键收赠键
+      fr_onekey 对页面判别力极强（86 帧只有本页命中），作为好友页的第二个证据。
     """
-    st = sc.look("fr_gift_title", "fr_counter", "stage_btn")
+    st = sc.look("fr_gift_title", "fr_counter", "fr_onekey", "stage_btn")
     g = st["fr_gift_title"]
     if g is not None and g[2] >= TH_POP:
         return GIFT
-    if st["fr_counter"] is not None:
+    if st["fr_counter"] is not None or st["fr_onekey"] is not None:
         return FRIEND
     if st["stage_btn"] is not None:
         return HOME

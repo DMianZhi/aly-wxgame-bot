@@ -217,6 +217,11 @@ _SIZE_NOTED: set[tuple[int, int]] = set()     # 已提示过的尺寸，只提�
 FAST_MISS = 0.60
 FAST_MISS_SPREAD = 0.05
 FAST_MISS_MARGIN = 0.20     # 快判线还要比 threshold 低这么多（见 match_adaptive），免得低阈值调用被误杀
+#   FAST_MISS_GRAY: 快判线下方这一小段是「说不准」区 —— 长细文本模板被拉伸 4% 时
+#     会掉到 0.55~0.59（fr_counter 实测 0.5895），而真缺席只有 0.35~0.45。
+#     落在这个带里**再验一次原生候选**（见 match_adaptive 2026-10-25 注释）；
+#     更低就直接判缺席，保住快判的性能（真缺席仍是 1 次匹配 + 1 次 resize）。
+FAST_MISS_GRAY = 0.12
 
 # ⚠️ 2026-10-18 修「细比例误判」: 粗候选的**采样步长太粗** —— 候选比例只有
 #   ①按宽 ②按高 ③折中这几个（相邻差 ~2%），而真比例可能落在两个候选中间。
@@ -421,8 +426,12 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
     best_i = 0
     top = None                  # **不过阈值**的最高分（灰区精修的依据，见 GRAY_LO）
     top_i = 0
+    only_native = False         # 快判后只再试「原像素不缩放」候选（见下面 2026-10-25 注释）
     for k, i in enumerate(order):
         cw, ch = cands[i]
+        native = (cw, ch) == (w, h)
+        if only_native and not native:
+            continue
         canvas = img if (cw, ch) == (w, h) else _scaled_canvas(img, cw, ch, w, h)
         hit, score = match_template_score(*(pre(canvas, tpl) if pre else (canvas, tpl)))
         if hit is None:          # 模板比该候选还大 → 试下一个候选（尺寸不同，可能放得下）
@@ -433,7 +442,20 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
             top, top_i = got, i
         if score < threshold:
             if k == 0 and fast_miss and score < fast_line:
-                return None          # 首选候选远低于阈值 → 一定不在场, 省掉其余候选
+                # ⚠ 2026-10-25 修（friend_stamina 好友页判层失败的真根因）:
+                #   快判原本直接 return None。实测窗口 809x1516 时，长细文本页标
+                #   fr_counter 在首选拉伸候选 (845,1521) 上只有 **0.5895**（< 快判线 0.60），
+                #   而它在**原生候选 (809,1516) 上是 0.958** —— 差 0.01 就被判成"缺席"，
+                #   整页认不出 → 用例 zero-click 中止。细字形（页标/计数栏）对 4% 拉伸
+                #   极其敏感，而"真缺席"的模板连原生候选也只有 0.35~0.45。
+                #   修法: 快判不立刻 return，**再验一次原生候选**（无需 resize，
+                #   成本只有一次全图匹配 ≈0.05~0.1s），过了就正常命中。
+                #   为了不吃掉快判的性能，只有分数落在「说不准带」
+                #   [fast_line-FAST_MISS_GRAY, fast_line) 才多花这一下。
+                if score >= fast_line - FAST_MISS_GRAY:
+                    only_native = True
+                else:
+                    return None
             continue
         if best is None or got[2] > best[2]:
             best, best_i = got, i

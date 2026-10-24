@@ -104,9 +104,17 @@ def ensure_mode(sc: kit.Screen, mode: str) -> bool:
 
 
 def open_panel(sc: kit.Screen) -> bool:
-    """从首页或关卡选择页进入到「快速扫荡」面板。"""
-    for _ in range(4):
-        if sc.find("sweep_close", 0.93) is not None:
+    """从首页或关卡选择页进入到「快速扫荡」面板。
+
+    ⚠ 2026-10-25 实跑翻车（用户: 「每次到英雄模式都会失败，还剩几个双倍奖励没用」）:
+      英雄模式第 3 轮开跑前，活动弹窗**「无尽限时小组赛」自动弹出、盖住扫荡面板**
+      → stage_sweep / stage_btn 一并被挡（实测 0.68 / 0.49），旧版**一帧找不到就直接
+      "导航失败" 退场**，只剩 7/10 次翻倍。
+      修法: ① 找不到导航元素时先试 `kit.dismiss_group_popup`（该弹窗会周期性自动弹，
+             不只出现在首页）；② 不再一帧定生死 —— 转场/弹窗淡入中给几拍重试。
+    """
+    for i in range(6):
+        if panel_here(sc):
             log("已在快速扫荡面板")
             return True
         hit = sc.find("stage_sweep", 0.90)
@@ -119,9 +127,32 @@ def open_panel(sc: kit.Screen) -> bool:
             sc.click(hit, "闯关模式")
             kit.nap(1.7)
             continue
+        if kit.dismiss_group_popup(sc):
+            log("活动弹窗挡住导航 → 已关闭，重试")
+            kit.nap(0.9)
+            continue
+        if i < 5:
+            kit.nap(1.2)          # 转场/弹层淡入中，等一拍再看（别一帧就判死）
+            continue
         log("既不在首页也不在关卡页，导航失败")
         return False
-    return sc.find("sweep_close", 0.93) is not None
+    return panel_here(sc)
+
+
+# 扫荡面板的**专属**元素（任一命中即认为面板在场）。
+# ⚠ 2026-10-22（批量跑 sweep_stage 直接判负）: 旧判据用的是 sweep_close —— 它只是
+#   一张 40x40 的**通用蓝 X**，设置面板右上角的 X 实测 **0.991** 命中 → 兑换码用例
+#   用完设置页残留时，本用例误判「已在快速扫荡面板」→ 接着找不到模式切换器
+#   (sweep_to_normal/hero 只有 0.69/0.53) → mode_fail ×2 收场。
+#   改用面板内才有的控件（模式切换器/页签栏/扫荡键/双倍键）判定，X 只用于**关闭**。
+PANEL_MARKS = ("sweep_to_normal", "sweep_to_hero", "sweep_tabbar",
+               "sweep_btn", "sweep_double")
+
+
+def panel_here(sc: kit.Screen, th: float = 0.90) -> bool:
+    """当前是不是「快速扫荡」面板（用专属控件判定，不用通用 X）。"""
+    st = sc.look(*PANEL_MARKS, th=th)
+    return any(st[n] is not None for n in PANEL_MARKS)
 
 
 def _selected_tab_center(sc: kit.Screen):
@@ -231,7 +262,7 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
     for _ in range(2):
         sc.click_at(sc.w - 55, 125, "广告超时兑底→右上关闭")
         kit.nap(0.8)
-        if (sc.find("sweep_close", 0.93) is not None
+        if (panel_here(sc)
                 or sc.find("sweep_done", DONE_TH) is not None):
             log("兑底关闭广告成功（已回到游戏）")
             return True
@@ -289,6 +320,9 @@ def select_material(sc: kit.Screen, mat) -> bool:
 
 def one_round(sc: kit.Screen, idx: int, mode: str) -> str:
     log(f"—— 第 {idx} 轮 ——")
+    if kit.dismiss_group_popup(sc):    # 弹窗半盖面板时 panel_here 仍可能为真 → 点扫荡会被吃掉
+        log("活动弹窗盖住扫荡面板 → 已关闭")
+        kit.nap(0.8)
     if clear_if_full(sc.rect, log, dry=sc.dry):    # 「背包已满」会盖住面板 → 先清理再重进
         log("背包已清理，重新进入扫荡面板")
         if open_panel(sc):
@@ -302,7 +336,22 @@ def one_round(sc: kit.Screen, idx: int, mode: str) -> str:
         return "no_sweep"
     sc.click(hit, "扫荡（最上面的可用行）")
 
-    dbl = sc.wait("sweep_double", 14.0, th=DOUBLE_TH)
+    # ⚠ 2026-10-25: 旧版直接 sc.wait("sweep_double", 14) —— 这 14s 里活动弹窗
+    #   「无尽限时小组赛」若自动弹出，会把「双倍奖励」整个盖住 → 误判成 "no_double"
+    #   → 白丢一次翻倍机会（正是用户抱怨的「剩几个双倍奖励没用」）。改成边等边清弹窗。
+    dbl = None
+    if sc.dry:
+        log("[dry] 等「双倍奖励」14s")
+    else:
+        end = kit.now() + 14.0
+        while True:
+            dbl = sc.find("sweep_double", DOUBLE_TH)
+            if dbl is not None or kit.now() >= end:
+                break
+            if kit.dismiss_group_popup(sc):
+                log("活动弹窗打断翻倍确认 → 已关闭，继续等")
+                continue
+            kit.nap(0.5)
     if dbl is None:
         log("未出现「双倍奖励」（可能本轮无翻倍机会）")
         close_overlay(sc)
@@ -326,13 +375,20 @@ def close_panel(sc: kit.Screen) -> None:
     2026-10-09 实跑收尾实测（面板开着、stage_back 0.495 / nav_home 0.577）。
     """
     close_overlay(sc)
+    kit.dismiss_group_popup(sc)      # 活动弹窗盖着面板时 X 点不到（点在弹窗上=无效）
     for _ in range(3):
         hit = sc.find("sweep_close", 0.93)
         if hit is None:
             break
         sc.click(hit, "关闭扫荡面板(收尾)")
         kit.nap(1.1)
-    log(f"收尾关面板 → {sc.find('sweep_close', 0.93) is None}")
+    # ⚠ 2026-10-25: 旧版只报 `not panel_here(sc)` —— 弹窗盖着面板时专属控件全被挡，
+    #   panel_here 恒 False → 打印「收尾关面板 → True」而面板其实还开着（假成功）。
+    still_popup = (sc.find(kit.GROUP_POPUP_X, 0.93) is not None
+                   and (sc.find(kit.GROUP_POPUP_JOIN, 0.90) is not None
+                        or sc.find(kit.GROUP_POPUP_LATER, 0.90) is not None))
+    log(f"收尾关面板 → {not panel_here(sc) and not still_popup}"
+        + ("（仍有活动弹窗挡住）" if still_popup else ""))
 
 
 def ensure_context(sc: kit.Screen, mode: str, mat) -> bool:
@@ -340,7 +396,7 @@ def ensure_context(sc: kit.Screen, mode: str, mat) -> bool:
 
     面板会被误关(点弹层空白可能连带关掉面板)，所以每轮开跑前都要确认一次。
     """
-    if sc.find("sweep_close", 0.93) is None:
+    if not panel_here(sc):
         log("不在扫荡面板，重新进入")
         if not open_panel(sc):
             return False
@@ -363,7 +419,7 @@ def run_phase(sc: kit.Screen, mode: str, n: int, mat) -> dict:
         return {"mode_fail": 1}
     blank = 0                            # 连续无翻倍关数(翻倍是每关每日限次)
     for i in range(1, n + 1):
-        if sc.find("sweep_close", 0.93) is None and not ensure_context(sc, mode, mat):
+        if not panel_here(sc) and not ensure_context(sc, mode, mat):
             stat["ctx_fail"] = stat.get("ctx_fail", 0) + 1
             log("面板重进失败，结束本模式")
             break

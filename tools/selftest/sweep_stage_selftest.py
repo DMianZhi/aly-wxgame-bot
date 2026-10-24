@@ -21,10 +21,13 @@
     ⑨ 面板被误关 → ensure_context 复查并重进
     ⑩ dry 零点击零写盘；⑪ 并发锁互斥；⑫ 小窗口(601x1143)下基准坐标必须换算
     ⑬ 换皮广告（深蓝底原生浮层）被 ad_close/ad_rewarded 的 _v3 变体命中
+    ⑭ 活动弹窗（「无尽限时小组赛」）盖住面板 → 关弹窗后照常重进
 
 已知缺口（诚实标注）:
     「4星页签未选中」没有真帧（tabbar 模板只截过选中态），场景 ③b 用桩让 tab4 首次检查落空，
     验的是**点击坐标与二次确认逻辑**，未验未选中态的像素差异。
+    「弹窗在**英雄模式轮次之间**自动弹出」的时序无法离线复现 —— ⑭ 只验「弹窗已盖住面板」
+    这一静态起点下的关弹窗+重进；触发时机靠实跑观察。
 
 用法:
     uv run python tools/selftest/sweep_stage_selftest.py
@@ -48,6 +51,9 @@ STAGE_PAGE = "snap_20261008_091133.png"          # 真帧: 关卡页(只有 stag
 BAGFULL = "_diag_now.png"                        # 真帧: 扫荡面板 + 背包已满弹窗
 AD_QWEN = "_qwen_ad_native.png"                 # 真帧: 换皮广告（深蓝底原生浮层，已获得奖励态）
 MCOUNT_REAL = "_ts_sweep_mcount.png"            # 合成帧: 真数字条带(gmc_2=273/289/268/304 → 最少=第 3)
+POPUP_BLOCK = "_sweep_popup_block.png"          # 真帧: 活动弹窗「无尽限时小组赛」盖在扫荡面板上
+#   ↑ 2026-10-25 实跑留证: 英雄模式第 3 轮开跑前弹窗自动弹出, 旧 open_panel 一帧找不到
+#     stage_btn/stage_sweep 就判「导航失败」退场 → 当天剩 3 次双倍奖励没用掉。
 
 # 合成面板帧（深底 + 真模板）
 BR, BH = 400, 140          # 页签栏中心
@@ -107,7 +113,7 @@ def _panel(name: str, toggle: str, extra: tuple[tuple[str, int, int], ...] = ())
 
 
 def ensure_fixtures() -> bool:
-    for f in (HOME, STAGE_PAGE, BAGFULL):
+    for f in (HOME, STAGE_PAGE, BAGFULL, POPUP_BLOCK):
         if not (SHOTS_DIR / f).is_file():
             print(f"[SKIP] 缺真帧夹具 {f}")
             return False
@@ -364,6 +370,21 @@ def case_ad_newstyle(rp):
     return ok, " ".join(det)
 
 
+def case_popup_block(rp):
+    """⑭ 活动弹窗盖住扫荡面板 → 关掉弹窗后照常进面板（2026-10-25 丢 3 次双倍的根因）。
+
+    帧 0 = 弹窗盖面板（真帧，809x1516）: 面板专属控件全被挡（sweep_btn 0.48 /
+    sweep_to_hero 0.57）→ 必须靠 dismiss_group_popup 点弹窗右上 X；
+    帧 1 = 面板 → 点击后 panel_here 成立。
+    """
+    sc = _sc()
+    ok = sw.open_panel(sc)
+    x_ok = any(abs(x - 733) <= 25 and abs(y - 321) <= 25 for x, y in rp.real_clicks)
+    print(f"  [{'ok  ' if ok else '!!  '}] 关弹窗后进面板={ok}")
+    print(f"  [{'ok  ' if x_ok else '!!  '}] 点击弹窗右上 X: {rp.real_clicks}")
+    return ok and x_ok, f"重进={ok} 点击={rp.real_clicks}(期望含 (733,321) 弹窗 X)"
+
+
 SCENES = [
     ("模式识别/切换", [P_HERO, P_NORMAL], case_mode),
     ("导航: 首页→关卡页→扫荡面板", [HOME, STAGE_PAGE, P_NORMAL], case_nav),
@@ -381,6 +402,7 @@ SCENES = [
     ("背包已满 → 清理后重进(桩)", [BAGFULL, P_BTN, P_DOUBLE, AD_DONE, P_NORMAL], case_bagfull),
     ("面板被误关 → 复查重进", [HOME, P_NORMAL], case_panel_lost),
     ("换皮广告被新变体命中", [AD_QWEN], case_ad_newstyle),
+    ("活动弹窗盖面板 → 关弹窗后重进", [POPUP_BLOCK, P_NORMAL], case_popup_block),
     ("dry 零点击零写盘", [P_NORMAL], case_dry),
     ("并发锁互斥", [P_NORMAL], case_lock),
 ]

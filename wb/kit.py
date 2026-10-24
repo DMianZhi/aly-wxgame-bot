@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import time
+import weakref
 
 try:                                     # 急停异常: 鼠标甩到屏幕角落时 pyautogui 抛出
     from pyautogui import FailSafeException
@@ -51,6 +52,7 @@ TH_LOOSE = 0.80          # 半透明弹层里的元素，分数略降
 _LOG_FH = None          # 当前用例的日志落盘句柄（None = 不落盘）
 _LOG_PATH: Path | None = None
 _LOG_ENABLED = True     # False = 完全不落盘（离线自检会关掉，避免刷一堆 log）
+FRAME_TTL = 0.45        # 截屏帧缓存时长(秒)；离线回放置 0 —— 回放帧是固化的, 缓存会跳帧
 
 
 def open_case_log(prefix: str = "") -> Path:
@@ -274,6 +276,17 @@ class Screen:
         sc.wait("turn_claim", 30)
     """
 
+    _LIVE: "weakref.WeakSet[Screen]" = weakref.WeakSet()   # 活着的实例（回放切帧时统一清缓存）
+
+    @classmethod
+    def drop_caches(cls) -> int:
+        """让所有存活实例丢掉帧缓存（离线回放切帧用；返回清掉的实例数）。"""
+        n = 0
+        for sc in list(cls._LIVE):
+            sc._invalidate()
+            n += 1
+        return n
+
     def __init__(self, rect, *, th: float = TH, dry: bool = False, prefix: str = "",
                  deadline: float | None = None, jitter: int = 2,
                  delay: tuple[float, float] = (0.12, 0.35)):
@@ -293,6 +306,7 @@ class Screen:
             log(f"日志落盘 → {_LOG_PATH}")
         self._miss_key = None        # 同帧负缓存 key（见 look）
         self._miss: set = set()
+        Screen._LIVE.add(self)
 
     # ---- 取帧 / 匹配 ------------------------------------------------
     @property
@@ -311,7 +325,7 @@ class Screen:
         if self.deadline is not None and now() > self.deadline:
             raise CaseTimeout("用例总时长超限")
 
-    def grab(self, *, fresh: bool = False, ttl: float = 0.45):
+    def grab(self, *, fresh: bool = False, ttl: float | None = None):
         """截取当前窗口画面（离线自检会替换掉 _bot.grab_window）。
 
         ⚠️ 2026-10-15 性能（用户反馈「没有 loading 却每步等 10 多秒」）：
@@ -321,10 +335,12 @@ class Screen:
            一轮 5s、日志里两次「返回」间隔 **12~14s**。
            → 同一批检查共用一帧（ttl 默认 0.45s），点击类动作会让缓存失效
              （见 _invalidate），所以不会看到"点完还拿旧帧"。
-           ⚠ dry/replay 模式**禁用缓存**：离线自检按帧序列回放，缓存会跳帧。
+           ⚠ dry/回放模式**禁用缓存**：离线自检按帧序列回放，缓存会跳帧
+             （selftest_kit 把 FRAME_TTL 置 0；局部置 `ttl=0` 也可）。
         """
+        ttl = FRAME_TTL if ttl is None else ttl
         self._tick()
-        if self.dry or fresh:
+        if self.dry or fresh or ttl <= 0:
             return _bot.grab_window(self.rect)
         t = time.monotonic()
         if self._frame is not None and t - self._frame_t < ttl:
@@ -338,10 +354,13 @@ class Screen:
         self._frame = None
         self._miss_key = None
 
-    def look(self, *names: str, th: float | None = None) -> dict:
+    def look(self, *names: str, th: float | None = None, fresh: bool = False) -> dict:
         """一次截屏，批量匹配多个模板；返回 {name: (x, y, score) | None}。
 
         阈值取 max(th 或 self.th, TEMPLATE_MIN[name])，与 find_in_game 语义一致。
+
+        fresh=True 强制重截（跳过 0.45s 帧缓存）—— 给「页面正在淡入/元素在动，
+        需要多探几帧」的场景用（free_star 2026-10-22: 兑换页淡入瞬间金币只有 0.43）。
 
         ⚠️ 2026-10-15 性能：**同一帧内已查过且未命中**的模板直接返回 None（负缓存）。
            场景：goto_home 一轮里 is_home / dismiss_group_popup / close_ad_page /
@@ -349,9 +368,9 @@ class Screen:
            一次查找 = 4~5 个候选尺寸 × 多个变体的全图匹配（实测单帧约 0.2s/模板）。
            帧一换（grab 拿到新帧）或发生点击（_invalidate）就自动失效，不会脏读。
         """
-        img = self.grab()
+        img = self.grab(fresh=fresh)
         floor = self.th if th is None else th
-        key = (id(img), floor)
+        key = (id(img), floor)      # 真机每次截屏都是新 ndarray → id 变即换帧
         if key != self._miss_key:      # 换帧 → 清空负缓存
             self._miss_key, self._miss = key, set()
         out: dict = {}
@@ -590,10 +609,28 @@ HOME_NAV = "nav_home"       # 「回首页」直达键（寻宝 hub 等页没有
 # 只有自己那款返回键 —— quick_advance 收尾因此被留在背包页, 连累下一个用例
 # (friend_stamina 起点错乱)。goto_home 的后续候选。
 BACK_KEY_MORE = ("eq_back", "wc_res_back", "vk_back", "cg_close", "gd_close")
+
+# ⚠ 2026-10-25 新增: 「没有返回键的模态框」的通用右上 X。
+#   实况: 快速进阶面板上点错弹「所选经验材料不足，无法快速进阶」(只有「选择经验」/
+#   「快速扫荡」两个键 + 右上 X)，用例收尾时 goto_home 找不到真返回键 → 点了 0.906 的
+#   假阳性(页面纹丝不动) → 停手把游戏**留在这个模态框上** → 后面 6 个用例一开跑就
+#   「认不出的页面 → 中止」(2026-10-25 02:12~02:21 整批 code=1 就是这么来的)。
+#   该 X 实测被 boss_flash_close 0.990 / sweep_close 0.992 命中。
+POPUP_X = ("boss_flash_close", "sweep_close")
+POPUP_X_TH = 0.93            # 偏高: 只在真有 X 图标时才点，免得把普通页面戳坏
 # ⚠ 2026-10-15: 补 vk_back(秘钥工坊/虚空裂隙链) / cg_close(社区奖励面板X) /
 #   gd_close(子页面板X) —— 这些子页/面板**有自己的**返回键或关闭键,
 #   ral_back/nav_home 都不命中 → goto_home 无键可点 → 「找不到返回键, 停手」
 #   → 游戏被留在该页 → **后续所有用例连坐**(用户反馈"一个用例又把后续的全部卡了")。
+
+
+def _sig_of(img):
+    """一帧的粗指纹(降采样均值, 只用来判断"画面有没有变")。"""
+    if img is None or img.size == 0:
+        return None
+    h, w = img.shape[:2]
+    step_y, step_x = max(1, h // 24), max(1, w // 24)
+    return img[::step_y, ::step_x].astype("float32").mean(axis=(0, 1))
 
 
 def _page_sig(sc: Screen):
@@ -604,12 +641,7 @@ def _page_sig(sc: Screen):
        于是第一次点击后就被判假阳性、后面只用 nav_home —— 而那些子页 nav_home
        不生效 → 死循环 5 次、白耗 40s 后停手。(2026-10-15 用户日志实测)
     """
-    img = sc.grab()
-    if img is None or img.size == 0:
-        return None
-    h, w = img.shape[:2]
-    step_y, step_x = max(1, h // 24), max(1, w // 24)
-    return img[::step_y, ::step_x].astype("float32").mean(axis=(0, 1))
+    return _sig_of(sc.grab())
 
 
 def _sig_changed(a, b, tol: float = 6.0) -> bool:
@@ -625,6 +657,11 @@ def is_home(sc: Screen) -> bool:
 
 GROUP_POPUP_JOIN = "grp_join"   # 首页常显弹窗「无尽限时小组赛」的「立即参加」
 GROUP_POPUP_X = "grp_x"         # 其右上角 X（等同「稍后参与」，不花钱、不消耗次数）
+GROUP_POPUP_LATER = "grp_later" # 其左下「稍后参与」
+# ↑ 2026-10-25 补: 弹窗**盖在快速扫荡面板上**时，「立即参加」的底色跟首页版不同，
+#   实测分数掉到 0.83（模板含按钮周围的原背景）→ 旧的「立即参加 + X 双条件」判否，
+#   于是 sweep_stage 英雄模式第 3 轮导航失败退场，当天还剩 3 次双倍奖励没用掉。
+#   「稍后参与」是纯渐变蓝钮，跨底色稳定（同一帧 0.97+）→ 三选一的第二个身份证据。
 
 
 def dismiss_group_popup(sc: Screen) -> bool:
@@ -633,13 +670,31 @@ def dismiss_group_popup(sc: Screen) -> bool:
     ⚠ 这不是可选优化：该弹窗会盖住首页标志(stage_btn)与通用返回键，导致
       is_home() 判否 + goto_home() 找不到返回键直接 "停手" —— 2026-10-09 实测
       boss_mode 收尾与 sweep_stage 收尾都因此卡住（活动开启后会周期性自动弹）。
-    只当「立即参加 + X」同时 ≥0.93 命中才点，避免误关其它弹窗。
+    判据（避免误关其它弹窗）：右上角 X ≥0.93，**且**「立即参加 / 稍后参与」任一 ≥0.90。
+    「且」不能省：X 是一张通用白 ✕，单看它会误关设置页/详情页。
+    ⚠ 2026-10-25：弹窗盖在扫荡面板上时「立即参加」只 0.83 → 加「稍后参与」当第二证据
+      （见 GROUP_POPUP_LATER 注释）。
     """
-    if sc.find(GROUP_POPUP_JOIN, 0.93) is None or sc.find(GROUP_POPUP_X, 0.93) is None:
+    st = sc.look(GROUP_POPUP_JOIN, GROUP_POPUP_LATER, GROUP_POPUP_X, th=0.90)
+    x = st.get(GROUP_POPUP_X)
+    if x is None or x[2] < 0.93:
         return False
-    sc.click(sc.find(GROUP_POPUP_X, 0.93), "关闭「无尽限时小组赛」弹窗(稍后参与)")
+    if st.get(GROUP_POPUP_JOIN) is None and st.get(GROUP_POPUP_LATER) is None:
+        return False
+    sc.click(x, "关闭「无尽限时小组赛」弹窗(稍后参与)")
     time.sleep(0.8)
     return True
+
+
+def _popup_x(sc: Screen):
+    """找「没有返回键的模态框」右上角 X（见 POPUP_X 注释）；没有就返回 None。"""
+    st = sc.look(*POPUP_X)
+    best = None
+    for nm in POPUP_X:
+        h = st.get(nm)
+        if h is not None and h[2] >= POPUP_X_TH and (best is None or h[2] > best[2]):
+            best = h
+    return best
 
 
 def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
@@ -678,6 +733,15 @@ def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
         sig = _page_sig(sc)
         if _sig_changed(last_sig, sig):
             stuck = False
+        if stuck:
+            # 上一拍点了页面**毫无变化** → 大概率是「既没返回键、页面也认不出」的模态框
+            # (如「所选经验材料不足」) → 试通用右上 X（只在卡住时才多花这一次抓屏匹配）
+            x = _popup_x(sc)
+            if x is not None:
+                last_sig = sig
+                sc.click(x, "关闭弹窗(通用 X)")
+                time.sleep(wait)
+                continue
         # ⚠ 性能: sc.find 每次都会**重新抓屏**, 旧版这里 5 个候选各抓一次 × 5 轮
         #   = 25 次全图匹配 → 实测每个用例开头白耗 **50s**。改用 look 一次抓屏批量查。
         cands = (HOME_NAV, *BACK_KEY_MORE) if stuck else (BACK_KEY, HOME_NAV, *BACK_KEY_MORE)
@@ -699,6 +763,60 @@ def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
         stuck = True
         time.sleep(wait)
     return is_home(sc)
+
+
+# ---------------------------------------------------------------- 起跑护栏
+
+SETTLE_TIMEOUT = 2.4     # 等画面静下来的上限(秒)
+SETTLE_MIN = 0.7         # 至少等这么久(转场动画通常 1~2s, 太短等于没等)
+SETTLE_INTERVAL = 0.28   # 取样间隔
+
+
+def settle(sc: Screen, *, timeout: float = SETTLE_TIMEOUT, min_wait: float = SETTLE_MIN,
+           interval: float = SETTLE_INTERVAL, tol: float = 6.0) -> bool:
+    """用例起跑护栏：**等游戏画面静下来**再开始判页/点击。
+
+    为什么必须有(2026-10-22 批量跑四条用例连挂的根因):
+      每条用例是独立子进程，上一条跑完立刻起下一条(间隔常常只有 0.5~1.5s)，
+      而游戏在「点返回/跳页」后的入场动画期间会**吞掉单击** —— 模板照样命中
+      (动画中间帧、半透明遮罩下 UI 都已画出来)，于是「点了没反应」被记成用例失败；
+      手动单跑时用户启动前游戏早已静止，所以**单跑必过、连跑偶挂**。
+
+    顺带先关首页的「无尽限时小组赛」自动弹窗：它半透明盖住首页，阶段标志
+      (stage_btn)掉到 0.5 以下而 nav_home 仍 0.96 → 判层直接变"?"(guild_donate 实测)。
+
+    返回是否等到了「连续两帧一致」。等不到(首页视频 banner 一直在动)也不算错，
+    只是白等到 timeout —— 那点时间比起整条用例返工便宜得多。dry/离线回放不跑。
+    """
+    if getattr(sc, "dry", False):
+        return True
+    # 离线回放（selftest_kit 把 wb.kit.time 换成带虚拟时钟的 _ShimTime）：
+    # 帧是**固化的**，没有入场动画可等，反复截同一帧只是白烧 CPU
+    # （实测 guild_donate_selftest 因此从 ~60s 涨到 110s）。
+    if hasattr(time, "vt"):
+        return True
+    t0 = now()
+    try:
+        if dismiss_group_popup(sc):
+            log("起跑前先关掉首页活动弹窗（无尽限时小组赛）")
+    except Exception as e:                    # 点击护栏/模板异常都不该挡住用例起跑
+        log(f"[warn] 起跑关弹窗失败: {type(e).__name__}: {e}")
+    prev = None
+    stable = False
+    while True:
+        img = sc.grab(fresh=True)
+        sig = _sig_of(img)
+        waited = now() - t0
+        if prev is not None and waited >= min_wait and not _sig_changed(prev, sig, tol):
+            stable = True
+            break
+        if waited >= timeout:
+            break
+        prev = sig
+        time.sleep(interval)
+    if not stable:
+        log(f"画面持续变化（视频 banner/转场）→ 等到 {timeout:.1f}s 上限即开跑")
+    return stable
 
 
 # ---------------------------------------------------------------- 通用弹窗流程
@@ -1065,6 +1183,9 @@ def _run_locked(name: str, fn, args: Args, *, prefix: str, lock_ttl: float,
                 CURRENT.error = "已有实例在跑"
             return 3
         try:
+            # ⭐ 起跑护栏(2026-10-22): 批量跑时上一条刚点完返回，游戏还在入场动画
+            #   → 第一下点击被吞、判页拿到动画中间帧。等画面静下来再开工。
+            settle(sc)
             if need_home and not is_home(sc):
                 log("当前不在首页 → 先回首页")
                 if not goto_home(sc):

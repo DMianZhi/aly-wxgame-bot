@@ -57,6 +57,39 @@ def check_window(errors: list[str]) -> None:
         errors.append(f"window: {e}")
 
 
+def check_fast_miss(errors: list[str]) -> None:
+    """「缺席快判」不许误杀真命中（2026-10-25 friend_stamina 好友页判层翻车的根因）。
+
+    复现几何: 窗口 809x1516 + 原像素贴的 `fr_counter`（底部「今日获赠体力次数」长细文本）。
+      首选拉伸候选 (845,1521) 只有 ~0.56（< 快判线 0.60）→ 旧实现直接 return None，
+      可原生候选 (809,1516) 是 1.000 → 整页认不出，用例零点击中止。
+    细字形对 4% 拉伸极敏感，而"真缺席"的模板在原生候选上也只有 0.35~0.45 ——
+    所以快判后**必须再验一次原生候选**再看缺席。
+    """
+    try:
+        import cv2
+        import numpy as np
+
+        from wb import bot
+        from wb.cfg import TEMPLATE_PATH
+
+        tpl = cv2.imread(str(TEMPLATE_PATH("fr_counter")))
+        assert tpl is not None, "缺模板 fr_counter.png"
+        rng = np.random.default_rng(7)
+        img = (16 + rng.integers(0, 7, (1516, 809, 3))).astype(np.uint8)
+        h, w = tpl.shape[:2]
+        img[1300:1300 + h, 300:300 + w] = tpl          # 原像素贴 → 只有原生候选能满分
+        hit = bot.find_on_frame(img, "fr_counter", 0.86)
+        assert hit is not None, "原生候选上的真命中被快判误杀（0.56 < 快判线 0.60 的老坑）"
+        assert abs(hit[0] - (300 + w // 2)) <= 2 and abs(hit[1] - (1300 + h // 2)) <= 2, \
+            f"命中位置不符: {hit}"
+        # 缺席仍要快（不能为了救回来就把快判废掉）: 换一个不存在的名字不应命中
+        assert bot.find_on_frame(img, "fr_gift_title", 0.90) is None
+        print(f"[ok] 缺席快判: 原生候选救回真命中 ({hit[0]},{hit[1]}) score={hit[2]:.3f}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"fast-miss: {e}")
+
+
 def check_click(errors: list[str]) -> None:
     try:
         from wb.bot import WinRect, click_xy
@@ -128,7 +161,7 @@ def check_doc_counts(errors: list[str]) -> None:
 
 def main() -> int:
     errors: list[str] = []
-    for fn in (check_config, check_match, check_window, check_click, check_registry,
+    for fn in (check_config, check_match, check_window, check_fast_miss, check_click, check_registry,
                check_doc_counts, check_import_all):
         fn(errors)
     if errors:
