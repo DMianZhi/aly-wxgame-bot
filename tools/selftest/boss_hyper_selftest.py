@@ -47,6 +47,16 @@ DETAIL1 = "__hyp3_02_detail.png"          # 详情页(同 boss 刺针·爆炎, �
 DIALOG = "__hyp4_01_dialog.png"           # 确认弹窗(超限挑战黄键 + 右上蓝X 同帧!)
 FIGHT_T0 = "__hyp4_02_in_0.png"           # 局内 t0(结算/复活都不在)
 NODIALOG = "_hyper_hyper_nodialog.png"    # 详情页变体(暗黑突击; 右箭头到头态)
+# 抗性面板真帧（2026-10-27 入库，用于回归「出击前提 超限 125%」）
+RES125_A = "_hyp125_pos_a.png"            # 普通125% / 超限125%（模板裁剪源）
+RES125_B = "_hyp125_pos_b.png"            # 125%（另一个 boss）
+RES106 = "_hyp125_neg106.png"             # 普通106% / 超限106%
+RES10 = "_hyp125_neg10.png"               # 普通80% / 超限10%
+# 「挑战已截止」真帧（2026-10-27 零消耗探针 gscout_hyper.py 采的 4 站）
+CLOSED_STN = ["_hb_probe_1_drago.png", "_hb_probe_2_cygnus.png",
+              "_hb_probe_3_pegasus.png", "_hb_probe_4_andro.png"]
+CLOSED_OLD = "_hyp_04_detail.png"         # 812x1518 旧帧（非等比，分数最低档）
+CLOSED_NEG = "_hb_probe_neg_countdown.png"  # 同一行但是「挑战截止时间 1天12小时」倒计时态
 
 # ---- 合成帧(噪声底 + 真模板, 只在缺文件时生成) ----
 IN_BATTLE = "_hyn_in_battle.png"          # 局内空白(battle_skill 不命中 → 走兜底坐标)
@@ -69,11 +79,7 @@ def _paste(seed: int, tpl: str, cx: int, cy: int) -> np.ndarray:
 
 
 def ensure_fixtures() -> bool:
-    need_real = [HYPER0, DETAIL0, DETAIL1, DIALOG, FIGHT_T0, NODIALOG]
-    missing = [f for f in need_real if not (SHOTS_DIR / f).is_file()]
-    if missing:
-        print(f"[SKIP] 缺真帧夹具 {missing}")
-        return False
+    """补齐自检夹具: 先造合成帧, 再报缺的真帧(不再因缺帧整份退出)。"""
     made = []
     plan = [(IN_BATTLE, None, 0, 0),
             (REVIVE, "boss_revive_diamond", 200, 420),
@@ -87,6 +93,11 @@ def ensure_fixtures() -> bool:
         made.append(name)
     if made:
         print(f"[生成] 合成夹具 {', '.join(made)}（噪声底 + 真模板）")
+    need_real = [HYPER0, DETAIL0, DETAIL1, DIALOG, FIGHT_T0, NODIALOG]
+    missing = [f for f in need_real if not (SHOTS_DIR / f).is_file()]
+    if missing:
+        print(f"[提示] 缺真帧 {missing} → 相关场景会 [SKIP]（其余照跑）")
+        return False
     return True
 
 
@@ -176,11 +187,12 @@ class Walker:
     RIGHT, LEFT = bh.ARROW_RIGHT, bh.ARROW_LEFT
 
     def __init__(self, start: int, done_flags: set[int] | None = None,
-                 resist_125: bool = True):
+                 closed: bool = True, resist_125: bool = True):
         self.idx = start
         self.clicks: list[str] = []
         self.done_flags = done_flags or set()
-        self.resist_125 = resist_125      # False=抗性面板不是 125%(全站跳过)
+        self.closed = closed              # False=详情页没有「挑战已截止」(全站跳过)
+        self.resist_125 = resist_125      # 抗性面板是否 125%(2026-10-27 起只进日志)
 
     def frame(self) -> np.ndarray:
         rng = np.random.default_rng(self.idx * 7 + 5)
@@ -205,7 +217,7 @@ class Walker:
     def state(self) -> tuple[str, str]:
         """(绿标状态, 抗性状态) → 日志描述。"""
         return ("已击败" if self.idx in self.done_flags else "未击败",
-                "125%" if self.resist_125 else "非125%")
+                "已截止" if self.closed else "未截止")
 
 
 class WalkScreen:
@@ -233,6 +245,8 @@ class WalkScreen:
             return (0, 0, 1.0) if self._w.idx in self._w.done_flags else None
         if name == "hyper_125":
             return (0, 0, 1.0) if self._w.resist_125 else None
+        if name == "hyper_closed":
+            return (0, 0, 1.0) if self._w.closed else None
         raise AssertionError(f"walk 场景不应查模板: {name}")
 
     def click(self, *a, **k):
@@ -279,17 +293,80 @@ def case_walk_skip_done(rp):
     return got == 4 and seq == expect, f"完成 {got} 序列={seq} (期望 {expect})"
 
 
-def case_walk_fight_non125(rp):
-    """⑦(改 2026-10-11 二次反馈) 抗性不是 125% **照样出击**。
+def case_walk_skip_no_closed(rp):
+    """⑦ 详情页没有「挑战已截止」→ 零出击(用户 2026-10-27 口径)。
 
-    旧的「非 125% 全站零出击」门槛已删: 不同 boss 抗性数值不同, 那条规则把
-    未击败的 boss 全跳过(列表页 8/12、6/12 打不满)。现在只认「今日未击败」。
+    ⚠ 出击前提换过三次: 无门槛(0cd6a25) → 抗性「超限 125%」(10-15) →
+    「挑战已截止」(10-27，用户: "出现这个标志就挑战")。每次换口径都要同步这条,
+    否则又会出现「用例和产线对着干、却因为整份 [SKIP] 没人发现」。
     """
-    walker = Walker(5, resist_125=False)
+    walker = Walker(5, closed=False)
     fights: list[int] = []
     got = _run_walk(walker, fights)
-    seq = [i + 1 for i in fights]
-    return got == 6 and seq == [6, 5, 4, 3, 2, 1], f"完成 {got}/6 序列={seq}"
+    return got == 0 and not fights, f"完成 {got} 场(期望 0) 打击序列={[i + 1 for i in fights]}"
+
+
+def case_closed_mark(rp):
+    """⑧ 出击前提「挑战已截止」: 跑**生产判据本体**(真帧回放，不注入模板)。
+
+    2026-10-27 用户改口径: 详情页排行面板下沿出现这行红金字就出击;
+    抗性「超限 125%」降级为日志。回归内容:
+      ① 8 张真帧（4 站同一帧族 + 3 张 10-27 实跑 + 1 张 812 宽旧帧）必须命中
+      ② 同帧把该行涂掉必须不命中（防靠面板金线/相邻行蹭分）
+      ③ 同位置「挑战截止时间 1天12小时」(排行未截止态) + 无关页面(扫荡/战队BOSS) 必须不命中
+    """
+    out = []
+    pos = [SHOTS_DIR / f for f in CLOSED_STN] + [SHOTS_DIR / CLOSED_OLD]
+    for p in pos:
+        img = cv2.imread(str(p)) if p.is_file() else None
+        if img is None:
+            out.append((f"缺帧 {p.name} → 跳过", True))
+            continue
+        ok, why = bh.challenge_closed(None, img)
+        out.append((f"{p.name} → {'命中' if ok else '不命中'}（期望命中）{why}", ok))
+    base = SHOTS_DIR / CLOSED_STN[0]
+    img = cv2.imread(str(base)) if base.is_file() else None
+    if img is not None:
+        masked = img.copy()
+        masked[609:651, 38:178] = 0
+        ok, why = bh.challenge_closed(None, masked)
+        out.append((f"同帧涂掉该行 → {'命中' if ok else '不命中'}（期望不命中）{why}", not ok))
+    for f in (CLOSED_NEG, "_sweep_stage_final.png", "_guildboss_page_state.png"):
+        p = SHOTS_DIR / f
+        img = cv2.imread(str(p)) if p.is_file() else None
+        if img is None:
+            continue
+        ok, why = bh.challenge_closed(None, img)
+        out.append((f"无关页 {f} → {'命中' if ok else '不命中'}（期望不命中）{why}", not ok))
+    bad = [k for k, v in out if not v]
+    for k, v in out:
+        print(f"  [{'ok  ' if v else '!!  '}] {k}")
+    return not bad, f"失败项={bad or '无'}"
+
+
+def case_resist_125(rp):
+    """⑨ 抗性「超限 125%」(2026-10-27 起**只进日志**, 不拦出击) —— 仍回归模板健康度。
+
+    回归 2026-10-27（用户: "BOSS 超限挑战也失败了"）: hyper_125 模板裁偏 54px，
+    真帧只有 0.72~0.74，和「106%」「10%」一个分数档 → 4 个真·125% 的 boss 全判否、
+    24 场一场没打。旧自检用替身注入 hyper_125(直接返回命中)，根本没跑模板。
+    现在: 125% 必须命中、106%/10% 必须不命中，且上一行「普通 125%」不得冒充。
+    """
+    out = []
+    for f, want in ((RES125_A, True), (RES125_B, True), (RES106, False), (RES10, False)):
+        img = cv2.imread(str(SHOTS_DIR / f))
+        ok, why = bh.nuke_125_ok(None, img)
+        out.append((f"{f} → {'命中' if ok else '不命中'}（期望{'命中' if want else '不命中'}）{why}",
+                    ok == want))
+    # 「普通 125%」独占: 超限行涂黑后只剩上一行同值 125% → 不得命中
+    img = cv2.imread(str(SHOTS_DIR / RES125_A)).copy()
+    img[620:660, 660:818] = 0
+    ok, why = bh.nuke_125_ok(None, img)
+    out.append((f"普通125%独占(超限行涂黑) → {'命中' if ok else '不命中'}（期望不命中）{why}", not ok))
+    bad = [k for k, v in out if not v]
+    for k, v in out:
+        print(f"  [{'ok  ' if v else '!!  '}] {k}")
+    return not bad, f"失败项={bad or '无'}"
 
 
 def case_dry(rp):
@@ -306,11 +383,16 @@ SCENES = [
      [DETAIL0, DIALOG, IN_BATTLE, REVIVE, RESULT, DETAIL0, DETAIL0, DETAIL0], case_fight_one),
     ("walk 双向扫掠: 起点#6 反向 6 场", [DETAIL0], case_walk_reverse),
     ("walk: 已击败绿标跳过(#3/#5)", [DETAIL0], case_walk_skip_done),
-    ("walk: 抗性非125%照样出击(门槛已删)", [DETAIL0], case_walk_fight_non125),
+    ("walk: 无「挑战已截止」零出击", [DETAIL0], case_walk_skip_no_closed),
+    ("出击前提「挑战已截止」真帧判据", [CLOSED_STN[0]], case_closed_mark),
+    ("诊断项: 抗性「超限 125%」模板健康度", [RES125_A], case_resist_125),
     ("dry 零点击零写盘", [HYPER0], case_dry),
 ]
 
 if __name__ == "__main__":
-    if not ensure_fixtures():
-        raise SystemExit(0)
-    st.run_one("boss_hyper 离线自检（真帧回放：判页/弹窗优先级/主链路/双向扫掠）", SCENES)
+    # ⚠ 不能因缺夹具整份退出(2026-10-27): 旧写法一缺 3 张帧就 SystemExit(0)，
+    #   整套 7 个场景**全部静默 SKIP**，于是「抗性非125%」那条用例反了也没人发现。
+    #   现在只生成合成帧，缺的真帧交给 scene() 逐场景 SKIP，其余照跑。
+    ensure_fixtures()
+    st.run_one("boss_hyper 离线自检（真帧回放：判页/弹窗优先级/主链路/双向扫掠/「挑战已截止」判据）",
+               SCENES)

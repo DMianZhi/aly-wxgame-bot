@@ -549,6 +549,53 @@ def best_scale_score(img: np.ndarray, tpl: np.ndarray, pre=None) -> tuple[float,
     return best, pos
 
 
+# 「金色字形」判据（2026-10-27）—— 只有极少数判据要求**读特定字形**，典型：
+#   hyper_125   : 抗性面板必须显示「超限 125%」（现降级为**诊断用**，不再拦出击）
+#   hyper_closed: 详情页排行下必须出现「挑战已截止」（**现役出击前提**，用户 10-27 口径）
+# 为什么不能靠整块颜色模板:
+#   药丸底/描边占了绝大多数像素，125% 与 106% 整块匹配只差 **0.02** 分
+#   （0.945 vs 0.921）→ 阈值无从下手，实跑就是这么一天 24 场全判否的。
+#   → 同 _bin_glyph 的思路: 把**金色/白色字形**抠成二值图再匹配，底纹不参与打分。
+# 值是 (闸门, y 带): y 带是**参考尺度(845x1521)坐标**，只保留那一行字形。
+# ⚠ y 带是必需的，不是保险: 抗性面板「普通 xx%」在上一行，而且**多数时候与超限
+#   行同值**(125%/125%、106%/106%) —— 数字字形完全一样，只有 y 带能把两行分开。
+#   实测: 把超限行涂黑、只剩「普通 125%」→ 0.445（远低于闸门）。
+GLYPH_MATCH: dict[str, tuple[float, tuple[int, int]]] = {
+    "hyper_125": (0.80, (612, 700)),
+    # 「挑战已截止」= 排行榜底部红金字（详情页左侧面板下沿，y≈620 一行）
+    # 正验(7 张实跑真帧) 0.817~1.000 / 全库 fixture 反验最高 0.634 → 闸门 0.75
+    "hyper_closed": (0.75, (595, 655)),
+}
+
+
+def _bin_gold(canvas: np.ndarray, band: tuple[int, int] | None = None) -> np.ndarray:
+    """金色/白色字形二值化（GLYPH_MATCH 的 pre 钩子主体）。
+
+    金色字（R>195 G>170 B<140）与白色字（RGB 全 >200）都算字形，橙色药丸底
+    （R≈230 G≈120 B≈30）被排除；2x2 膨胀补抗锯齿缺口（实测正负余量最均衡）。
+    band 给定时只保留该 y 带（按画布高度等比换算），其余涂黑。
+    """
+    b, g, r = cv2.split(canvas.astype(np.int16))
+    m = (((r > 195) & (g > 170) & (b < 140)) | ((r > 200) & (g > 200) & (b > 200)))
+    m = cv2.dilate(m.astype(np.uint8), np.ones((2, 2), np.uint8)) * 255
+    if band is not None:
+        k = canvas.shape[0] / REF_SIZE[1]
+        y0, y1 = int(band[0] * k), int(band[1] * k)
+        m[:y0] = 0
+        m[y1:] = 0
+    return cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
+
+
+def _gold_pre(band: tuple[int, int]):
+    """GLYPH_MATCH 的 pre 钩子：画布带 y 带，模板不带（模板本身就是紧裁字形）。"""
+    def pre(canvas: np.ndarray, tpl: np.ndarray):
+        return _bin_gold(canvas, band), _bin_gold(tpl)
+    return pre
+
+
+_GLYPH_PRE = {n: _gold_pre(band) for n, (_th, band) in GLYPH_MATCH.items()}
+
+
 # 部分模板强制最低分：广告「已获得奖励」在广告还在播时会被「N秒后可获得奖励」蹭到 0.87
 TEMPLATE_MIN = {
     "ad_rewarded": 0.93,   # 到账 0.97~1.00 / 播放中 0.87，必须分得开
@@ -588,7 +635,16 @@ def find_on_frame(img: np.ndarray, name: str, threshold: float):
 
     颜色变体取最高分；TEXT_MATCH 里的名字再走白色字形路径，**文字命中优先**
     （换肤免疫的通用路径），颜色变体兜底非文字皮肤（如 ✕ 图标）。
+    GLYPH_MATCH 里的名字**只走金色字形路径**（不跑颜色路径）: 那两个判据
+    本质是「读数字」，颜色路径的阈值会变成第二道闸，实测反而会放过数值不对的帧。
     """
+    glyph = GLYPH_MATCH.get(name)
+    if glyph is not None:
+        for t in _template_variants(name):
+            hit = match_adaptive(img, t, glyph[0], pre=_GLYPH_PRE[name])
+            if hit is not None:
+                return hit
+        return None
     threshold = max(threshold, TEMPLATE_MIN.get(name, 0.0))
     best = None
     for tpl in _template_variants(name):
@@ -597,13 +653,48 @@ def find_on_frame(img: np.ndarray, name: str, threshold: float):
             best = hit
     gate = TEXT_MATCH.get(name)
     if gate is not None:
-        from .cfg import TEMPLATE_PATH
-        t = cv2.imread(str(TEMPLATE_PATH(name + "_txt")))
-        if t is not None:
+        for t in _txt_variants(name):
             hit = match_adaptive(img, t, gate, pre=_bin_glyph)
             if hit is not None:
                 return hit
     return best
+
+
+def glyph_best_score(img: np.ndarray, name: str) -> float | None:
+    """GLYPH_MATCH 判据的**最高分**(不计阈值)，供用例判否时打日志定位。
+
+    模板坏了/换皮了，只有分能看出来（旧版 hyper_125 烂了一个多月，
+    日志里只写「非 125%」→ 被误归因成「规则错」两次）。
+    """
+    if name not in GLYPH_MATCH:
+        return None
+    best = 0.0
+    for t in _template_variants(name):
+        s, _ = best_scale_score(img, t, pre=_GLYPH_PRE[name])
+        best = max(best, s)
+    return best or None
+
+
+def _txt_variants(name: str):
+    """白色字形模板的多个变体：<name>_txt.png, <name>_txt_v2.png, ...（首个命中即返回）。
+
+    ⭐ 2026-10-26「众安」皮肤（真帧 fixtures/_ad_zhongan_endcard.png）: 同一句
+      「已获得奖励 / 关闭」的字重明显更粗、带黑色描边，旧字形模板在这张到账帧上只剩
+      **0.807 / 0.811**（< 0.86 闸门）→ ad_flow 认不出广告层 → 8s 后判「广告层已消失」
+      → 免费扫荡卡误报「次数用尽」（logs/sweep_20261026-124944.log）。
+      换肤换的是字形的**渲染**、不是文字本身 → 与颜色变体同一思路: 多份字形变体任一命中。
+    ⚠ 顺序有意义: 先试基准字形（绝大多数皮肤命中它，代价最低），基准漏检时才多花一次
+      全图匹配去试变体；变体的负样本余量见 tools/selftest/ad_text_selftest.py。
+    """
+    from .cfg import TEMPLATE_PATH
+
+    out = []
+    for suffix in ("_txt", "_txt_v2", "_txt_v3", "_txt_v4"):
+        p = TEMPLATE_PATH(name + suffix)
+        t = cv2.imread(str(p)) if p.is_file() else None
+        if t is not None:
+            out.append(t)
+    return out
 
 
 def _template_variants(name: str):

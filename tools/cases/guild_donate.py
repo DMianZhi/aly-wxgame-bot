@@ -209,6 +209,26 @@ def enter_donate(sc: kit.Screen) -> bool:
     for _ in range(1, 5):
         if st == DONATE:
             return True
+        if st == UNKNOWN:
+            # ⚠ 2026-10-22（批量跑实测）: 回首页后游戏会**自动弹**「无尽限时小组赛」，
+            #   半透明遮罩把首页标志 stage_btn 压到 0.49（nav_home 仍 0.96）→ 判层变 '?'。
+            #   旧版对 UNKNOWN 没有任何分支 → 循环空转 4 次直接「进捐献页失败」。
+            if kit.dismiss_group_popup(sc):
+                log("发现首页活动弹窗（无尽限时小组赛）→ 先关掉")
+                st = wait_state(sc, HOME, timeout=PAGE_WAIT)
+                log(f"  → {st}")
+                continue
+            # 只有**真的看得见**返回/回首页键才动（未知页上盲点=乱点，自检⑤要求零点击）
+            nav = sc.look(kit.HOME_NAV, kit.BACK_KEY, *kit.BACK_KEY_MORE)
+            if any(v is not None for v in nav.values()):
+                log("未知页但还有返回/回首页键 → 先回首页再继续")
+                if kit.goto_home(sc):
+                    st = state(sc)
+                    log(f"  → 回首页后 {st}")
+                    continue
+            log("当前是未知页面且回不到首页 → 中止")
+            sc.shot("fail_unknown")
+            return False
         if st == DIALOG:      # 残留弹窗: 取消掉(不花钱)，免得后面在弹窗上瞎点
             log("发现残留确认弹窗 → 先取消")
             handle_dialog(sc, confirm=False)

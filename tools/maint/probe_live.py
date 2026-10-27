@@ -9,7 +9,7 @@
 
 硬约束(代码级):
     只调用白名单里的「导航 / 只读」函数 —— sweep_stage.open_panel/close_panel、
-    boss_hyper.goto_hyper/open_detail/name_roi/already_done/nuke_125_ok 与方向箭头
+    boss_hyper.goto_hyper/open_detail/name_roi/already_done/challenge_closed 与方向箭头
     盲点坐标。**绝不**调用 one_round / run_phase / fight_one / one_station / 任何
     「扫荡」「超限挑战」按钮 —— 探针全程零消耗, 不点材料、不点挑战。
 
@@ -135,16 +135,19 @@ def probe_hyper(sc: kit.Screen, station: str | None, switch: int) -> int:
     for i in range(switch + 1):
         cur = bh.name_roi(sc)
         done = bh.already_done(sc)
-        ok125 = bh.nuke_125_ok(sc)
+        closed, why_closed = bh.challenge_closed(sc)   # 现役出击前提(2026-10-27 用户口径)
+        ok125, why125 = bh.nuke_125_ok(sc)             # 诊断项(只进日志, 不拦出击)
+        #   ⚠ 两函数都返回 (bool, 诊断文本)：2026-10-27 前探针写成
+        #   `ok125 = bh.nuke_125_ok(sc)` → 非空 tuple 恒真，把 106%/10% 全报成「是」。
         if done:
             verdict = "跳过（今日已击败）"
-        elif not ok125:
-            verdict = "跳过（抗性非 125%）"
+        elif not closed:
+            verdict = "跳过（未见「挑战已截止」）"
         else:
             verdict = "可出击（正式跑会打）"
         print(f"  #{i + 1} 名条={'可见' if cur is not None else '未见'}"
-              f"  已击败={'是' if done else '否'}  超限125%={'是' if ok125 else '否'}"
-              f"  → {verdict}")
+              f"  已击败={'是' if done else '否'}  挑战已截止={'是' if closed else '否'}"
+              f"  → {verdict}   [{why_closed} | 抗性诊断: {why125}]")
         n += 1
         if i >= switch:
             break

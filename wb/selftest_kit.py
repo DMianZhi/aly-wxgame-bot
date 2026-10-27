@@ -109,7 +109,7 @@ class Replay:
 
         self.paths = [shots / f for f in frames]
         self.imgs = [cv2.imread(str(p)) for p in self.paths]
-        self.idx = 0
+        self._idx = 0
         self.holds = holds or {}
         self.clock = None                                # 由 replay() 注入虚拟时钟
         self._enter = None                               # 当前帧的进入时刻（首次取帧时闸定）
@@ -118,6 +118,19 @@ class Replay:
         self.times: list[float] = []                     # 与 events 对齐的**相对**虚拟秒
         self.drags: list[tuple[int, int, int, int]] = []  # (x1,y1,x2,y2) 游戏内坐标
         self.drag_times: list[float] = []                # 相对虚拟秒（断言「第几秒才动手」用）
+
+    # 当前帧序号：**换帧必须清掉 Screen 的帧缓存**
+    # 踩坑: 回放的帧是固化的，0.45s 缓存会让「rp.idx = 1 后再判一次」读到上一张图
+    #       （sweep_stage 自检①假失败: hero 帧判完直接读缓存 → normal 也判成 hero）
+    @property
+    def idx(self) -> int:
+        return self._idx
+
+    @idx.setter
+    def idx(self, v: int) -> None:
+        if v != self._idx:
+            self._idx = v
+            _kit.Screen.drop_caches()
 
     def _now(self) -> float:
         """相对虚拟秒。
@@ -226,7 +239,8 @@ def replay(frames: list[str], *, holds: dict[int, float] | None = None):
 
     rp = Replay(frames, holds=holds)
     shim = _ShimTime(_time)
-    orig = (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy, _kit.time, cv2.imwrite)
+    orig = (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy, _kit.time,
+            cv2.imwrite)
     _kit._LOG_ENABLED = False      # 自检不落盘（否则每份自检都刷一个 logs/*.log）
     _kit.close_case_log()
     _bot.grab_window = rp.grab

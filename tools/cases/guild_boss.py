@@ -5,6 +5,9 @@
     首页 --(gd_entry 战队)--> 战队页 --(gb_entry BOSS征讨)--> 征讨页
     -->【弹窗】每期征讨开启时(如新的一周)会弹「本期战术武装」推荐 → 点「知道了」关掉
         ⚠ 它遮住 gb_max(奖励等级 MAX)那行、但底部「出击」露在外 → 不识别就会误判非 MAX 停手
+    -->【公示期】每期结束后有一段「公示期」: 出击键变灰不可点、50M 奖励槽整排消失,
+        原位换成一行「公示期无法进行战队BOSS征讨」 → 今日无仗可打, 记收工(不算失败)
+        ⚠ 2026-10-27 踩到: 灰键让 gb_go 彻底不命中 → 旧判层判 UNKNOWN → 白点两次返回 + exit=1
     -->【前提】gb_max 命中(奖励等级 MAX)；不命中 → 立即停手(非 MAX 的号按约定要手打)
     --> 50M 槽已可领(红点)? → 直接领下(不浪费今天的出击次数)
     --> 出击(gb_go) → 局内(wb.battle.fight) → 结算页「挑战完成」(gb_done) → 确定(gb_ok)
@@ -49,6 +52,7 @@ TH = 0.86                # 通用阈值
 TH_MAX = 0.90            # 「奖励等级 MAX」: 结算页有 MAX 100% 进度条(0.79) → 抬高
 TH_CLAIM = 0.92          # 「领取」键: 多页同款，抬到 0.92 防串台(弹层实测 0.945)
 TH_ARMED = 0.86          # 「本期战术武装」推荐弹窗标题(弹窗帧实测 0.966~0.985 / 无弹窗帧 None)
+TH_NOTICE = 0.86         # 公示期提示行「公示期无法进行战队BOSS征讨」(真帧自匹配 0.912 / 其余帧 None)
 ARMED_OK_DY = 730        # 「知道了」键相对标题中心的纵向偏移(量自 831x1506 实帧)
 FIGHT_TIMEOUT = 300      # 单次出击局内最长等待(自检会改小)
 MAX_TRIES = 3            # 今日挑战次数上限(游戏侧 3 次/天)
@@ -69,10 +73,12 @@ D50_XY = _bot.client_to_ref(707, 1184, 814, 1507)                # 点击点(基
 
 HOME, GUILD, PAGE, DONE, POPUP, UNKNOWN = ("HOME", "GUILD", "PAGE", "DONE", "POPUP", "?")
 ARMED = "ARMED"          # 每期开了弹的「本期战术武装」推荐弹窗(2026-10-14 新增)
+NOTICE = "NOTICE"        # 公示期(每期结束后): 出击灰键 + 「公示期无法进行战队BOSS征讨」(2026-10-27 新增)
 
 PLAN = """[dry] 计划:
   首页 --(gd_entry 战队)--> 战队页 --(gb_entry BOSS征讨)--> 征讨页
   -->【弹窗】每期开启会有「本期战术武装」推荐 → 点「知道了」关掉(gb_armed_title + 偏移)
+  -->【公示期】出击灰键 + 「公示期无法进行战队BOSS征讨」→ 今日无仗可打, 直接收工(不算失败)
   -->【前提】gb_max 命中「奖励等级 MAX」(不命中则停手，非 MAX 的号要手打)
   --> 50M 槽已可领(红点) → 直接领；今日已领(绿勾) → 直接收工
   --> 出击(gb_go) → 局内每 5.2s 点右下角技能(换皮但同位置) → 阵亡钻石复活 → 装备UP
@@ -96,7 +102,8 @@ def _hit(st: dict, name: str, th: float = TH) -> bool:
 
 
 def page(sc: kit.Screen) -> str:
-    """当前页面: popup(恭喜获得) > armed(武装推荐) > done(结算页) > page(征讨页) > guild > home > unknown。
+    """当前页面: armed(武装推荐) > popup(恭喜获得) > notice(公示期) > done(结算页) > page(征讨页)
+    > guild > home > unknown。
 
     判层顺序要紧: 「恭喜获得」是全屏暗幕, 会把底下的页面标志压掉(gb_go 掉到 0.407、
     gb_max 0.755) —— 用 claim_btn 命中且 gb_go 不命中来认它。
@@ -107,6 +114,17 @@ def page(sc: kit.Screen) -> str:
       旧判层会判成 PAGE → 接着 gb_max 不命中 → 误判「奖励等级不是 MAX」直接停手。
       留证 _guildboss_page_state.png / _guildboss_not_max.png 实测 title=0.98/0.97 就是它。
       判据**必须在 PAGE 之前**（弹窗在场时 gb_go 照样命中）。
+
+    ⚠ 2026-10-27 新增 NOTICE(公示期): 每期征讨结束到下一期开启之间有一段「公示期」,
+      此时**出击键变灰不可点**(gb_go 彻底不命中)、50M 奖励槽整排消失, 原位换成一行
+      「公示期无法进行战队BOSS征讨」(留证 _guildboss_unknown_page.png)。
+      旧判层在这种帧上判 UNKNOWN → enter_page 白等两次「返回」后 exit=1。
+      双保险: ① 提示行模板 gb_notice; ② 兜底 —— **gb_max 命中(确实是征讨页那行 MAX)
+         但 gb_go/gb_done 都不在** → 判 NOTICE(模板被缩放拖到阈值下也不会再判 UNKNOWN)。
+         兜底放在 DONE 之后: 结算页的「MAX 100%」进度条实测 0.79 < TH_MAX 0.90, 不会误伤。
+      ⚡ 这两个判据**排在最后单独 look 一次**(同一帧缓存里查, 不额外截屏):
+         首页/战队页/正常征讨页都在前面命中就返回, 常规路径不付这两次「缺席匹配」的钱
+         (实测全塞进第一次 look 会让每次判页多 ~2s)。
     """
     st = sc.look("gb_armed_title", "claim_btn", "gb_done", "gb_go", "gb_entry",
                  "gd_entry", "stage_btn")
@@ -122,6 +140,11 @@ def page(sc: kit.Screen) -> str:
         return GUILD
     if _hit(st, "stage_btn"):
         return HOME
+    # 前面全不中 → 可能正是「公示期征讨页」: 没有出击键、没有入口卡、也不是首页/局内。
+    # 局内/结算帧实测 gb_max <= 0.78 < TH_MAX 0.90、gb_notice 全不中 → 仍判 UNKNOWN。
+    st2 = sc.look("gb_notice", "gb_max")
+    if _hit(st2, "gb_notice", TH_NOTICE) or _hit(st2, "gb_max", TH_MAX):
+        return NOTICE
     return UNKNOWN
 
 
@@ -158,6 +181,8 @@ def enter_page(sc: kit.Screen) -> bool:
         p = page(sc)
         log(f"当前页面: {p}")
         if p == PAGE:
+            return True
+        if p == NOTICE:                      # 已到征讨页, 只是公示期打不了 → 交给 run 收工
             return True
         if p == ARMED:                       # 每期开启的「本期战术武装」推荐弹窗
             t = _find(sc, "gb_armed_title", TH_ARMED)
@@ -306,7 +331,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         for n, note in (("gd_entry", "首页「战队」入口"), ("gb_entry", "战队页「BOSS征讨」"),
                         ("gb_max", "前提「奖励等级 MAX」"), ("gb_go", "征讨页「出击」"),
                         ("gb_done", "结算页「挑战完成」"), ("gb_ok", "结算页「确定」"),
-                        ("claim_btn", "「恭喜获得」领取键")):
+                        ("gb_notice", "公示期提示行"), ("claim_btn", "「恭喜获得」领取键")):
             h = _find(sc, n)
             log(f"[dry] {n:10s} {note:16s} "
                 + (f"命中 {h[:2]} score={h[2]:.3f}" if h else "未命中"))
@@ -317,7 +342,14 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
 
     if not enter_page(sc):
         return False
-    sc.shot("page_state")            # 留证: 今日伤害 / 今日挑战次数剩余
+    sc.shot("page_state")            # 留证: 今日伤害 / 今日挑战次数剩余 / 公示期提示
+
+    if page(sc) == NOTICE:
+        log("⚠ 征讨页处于「公示期」(出击灰键 / 提示「公示期无法进行战队BOSS征讨」)")
+        log("   → 今日无仗可打, 直接收工(不算失败); 页面顶部有「公示结束倒计时」，"
+            "公示结束+新一期开启后再跑本用例")
+        sc.shot("gongshi")
+        return True
 
     if _find(sc, "gb_max", TH_MAX) is None:
         log("⚠ 奖励等级不是 MAX → 按约定停手(非 MAX 的号请手打，自动化不适用)")
@@ -336,6 +368,10 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     for i in range(1, tries + 1):
         log(f"===== 第 {i}/{tries} 次出击 =====")
         if not sortie(sc):
+            if page(sc) == NOTICE:       # 出击灰键被点/刚好进入公示期 → 无仗可打, 不算失败
+                log("出击不可用(公示期) → 今日无仗可打, 收工(不算失败)")
+                sc.shot("gongshi_stuck")
+                return True
             log(f"第 {i} 次出击未开打 → 停手(次数用尽/超时)")
             return False
         if not finish_result(sc):

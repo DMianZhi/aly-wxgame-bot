@@ -10,6 +10,7 @@
     templates/gb_done.png   结算页「挑战完成」大标题 (局内退出判据)
     templates/gb_ok.png     结算页「确定」键 (点它回征讨页)
     templates/gb_armed_title.png  每期「本期战术武装」推荐弹窗标题 (2026-10-14；判 ARMED)
+    templates/gb_notice.png  公示期提示行「公示期无法进行战队BOSS征讨」(2026-10-27；判 NOTICE)
     shots/guildboss*_crops.csv / *_montage.png
 
 ⚠ 不裁 gb_armed_ok(「知道了」键): 它与「恭喜获得」的「领取」**同款**，
@@ -36,6 +37,11 @@
    sel_go 在「出击」上 0.923、boss_flash_go 0.866、fdlg_go 0.839，
    反过来 wc_settle_go 会在「奖励等级 100%」进度条上 0.970 假命中 →
    gb_ok 必须核验它不会在征讨页假命中（见 cross_check 与自检）。
+
+⚠ 2026-10-27 新增「公示期」: 每期结束到下一期开启之间, **出击键变灰不可点**(gb_go 彻底
+   不命中)、50M 奖励槽整排消失, 原位换成一行白字「公示期无法进行战队BOSS征讨」。
+   旧判层在这帧上判 UNKNOWN → 用例白点两次返回、exit=1(留证 _guildboss_unknown_page.png)。
+   模板只裁这行字(不裁整块紫色面板): 文字是语义信号, 面板底色与 50M 槽区几乎同色。
 """
 from __future__ import annotations
 
@@ -60,6 +66,8 @@ DONE_TITLE = (165, 252, 490, 106)       # 「挑战完成」金色大标题
 OK_BTN = (290, 1358, 265, 78)           # 结算页「确定」键
 ARMED = "_gb_armed.png"                 # 831x1506 实测帧: 征讨页 + 「本期战术武装」推荐弹窗
 ARMED_TITLE = (225, 472, 380, 96)       # 弹窗金色标题「本期战术武装」(自匹配 0.985)
+GS = "_gb_notice.png"                   # 818x1507 实测帧: 公示期征讨页(出击灰键 + 揭示行)
+GS_NOTICE = (239, 1204, 365, 36)        # 818x1507 帧坐标(默认 ref=源图尺寸, 不换算)
 
 # 跨页核验: (模板, 帧, 说明, 期望命中[, 负样本上限])
 # 默认负样本上限 NEG_LIMIT；gb_max 例外: 结算页有「MAX 100%」进度条，实测 0.79 假命中。
@@ -73,6 +81,10 @@ CROSS = [
     ("gb_go",     PAGE,  "征讨页标志(必须命中)", True),
     ("gb_done",   DONE,  "结算页标志(必须命中)", True),
     ("gb_armed_title", PAGE, "无弹窗的征讨页不该有武装推荐标题", False),
+    ("gb_notice", PAGE,   "普通征讨页不该有公示期提示行", False),
+    ("gb_notice", GS,     "公示期标志(必须命中)", True),
+    ("gb_go",     GS,     "公示期出击是灰键(必须不命中)", False),
+    ("gb_max",    GS,     "公示期「奖励等级 MAX」行仍在(兜底判据)", True),
 ]
 NEG_LIMIT = 0.70                        # 负样本上限(默认)
 
@@ -109,6 +121,13 @@ def _have(shot: str) -> bool:
 
 def main() -> int:
     weak = 0
+    if _have(GS):
+        weak += run_crop(
+            {"gb_notice": (*GS_NOTICE, "公示期提示行(判 NOTICE; 兜底还有 gb_max)")},
+            tag="guildboss_notice", shot=GS, reuse=["gb_max", "wc_res_back"],
+        )
+    else:
+        print(f"[SKIP] 缺帧 {GS}（跳过公示期裁剪）")
     if _have(ARMED):
         weak += run_crop(
             {"gb_armed_title": (*ARMED_TITLE, "每期「本期战术武装」推荐弹窗标题(判 ARMED)")},

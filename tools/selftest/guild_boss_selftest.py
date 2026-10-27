@@ -49,6 +49,7 @@ BAT = "_expl_expl_inbattle.png"         # 真帧: 局内
 PEND = "_expl_expl_bossguild.png"       # 真帧: 征讨页·开战前(今日伤害 0)= 未达 50M
 ARG = "_gb_armed.png"                 # 真帧: 征讨页 + 「本期战术武装」推荐弹窗(2026-10-14)
 PAG2 = "_gb_armed_after.png"          # 真帧: 点「知道了」关掉弹窗后的征讨页(同一次实测)
+GS = "_gb_notice.png"                 # 真帧: 公示期征讨页(出击灰键 + 「公示期无法进行战队BOSS征讨」)
 UNK = "_ts_gbb_unknown.png"             # 合成: 纯深色未知页
 LAYERS = [HM, GD, P1, P2, POP, DN, BAT, UNK]
 
@@ -299,11 +300,63 @@ ARMED_SCENES = [
     ("⑩b 点「知道了」关弹窗 → 回征讨页 + gb_max 恢复", [ARG, PAG2], case_armed_close),
 ]
 
+def case_notice_page(rp):
+    """⑪ 公示期征讨页 → 必须判 NOTICE（旧代码判 UNKNOWN → 白点两次返回 + exit=1）。
+
+    ⭐ 2026-10-27 回归: 每期结束到下一期开启之间是「公示期」—— 出击键变灰**不命中**
+      (gb_go=None)、50M 奖励槽整排消失(换成一行「公示期无法进行战队BOSS征讨」)。
+      旧判层四种标志全不中 → UNKNOWN。留证 _guildboss_unknown_page.png。
+    """
+    sc = _sc()
+    p = gb.page(sc)
+    n = gb._find(sc, "gb_notice", gb.TH_NOTICE)
+    go = gb._find(sc, "gb_go")
+    print(f"[{'ok  ' if p == gb.NOTICE else '!!  '}] page={p} (期望 NOTICE)")
+    print(f"[{'ok  ' if n else '!!  '}] gb_notice={None if n is None else round(n[2], 3)} "
+          f"(期望 ≥{gb.TH_NOTICE})  gb_go={go} (灰键必须不命中)")
+    return p == gb.NOTICE and n is not None and go is None, \
+        f"page={p} notice={None if n is None else round(n[2], 3)} go={go}"
+
+
+def case_notice_fallback(rp):
+    """⑪b 提示行模板失灵时的兜底: gb_max 命中 + 出击/结算页都不在 → 仍判 NOTICE。
+
+    兜底的意义: 长文本模板对缩放的容忍度有限(窗口尺寸变化时可能掉到阈值下)，
+    而「奖励等级 MAX 这行在、出击却不在」本身就是「征讨页 + 出击不可用」的铁证。
+    """
+    real = gb.TH_NOTICE
+    gb.TH_NOTICE = 2.0                     # 模拟模板完全不命中
+    try:
+        p = gb.page(_sc())
+    finally:
+        gb.TH_NOTICE = real
+    print(f"[{'ok  ' if p == gb.NOTICE else '!!  '}] page={p} (期望 NOTICE: 由 gb_max 兜底)")
+    return p == gb.NOTICE, f"page={p}"
+
+
+def case_notice_run(rp):
+    """⑪c 公示期跑 run(): 一次点击都不该有，且**返回 True**(无仗可打 ≠ 失败)。"""
+    ok = gb.run(_sc(), kit.Args())
+    safe = not rp.real_clicks
+    print(f"[{'ok  ' if ok else '!!  '}] run={ok} (期望 True: 公示期不算失败)")
+    print(f"[{'ok  ' if safe else '!!  '}] 点击 {len(rp.real_clicks)} 次 (期望 0)")
+    return ok and safe, f"run={ok} 点击={rp.real_clicks}"
+
+
+NOTICE_SCENES = [
+    ("⑪ 公示期征讨页 → 判 NOTICE（旧代码判 UNKNOWN）", [GS], case_notice_page),
+    ("⑪b 提示行模板失灵 → gb_max 兜底判 NOTICE", [GS], case_notice_fallback),
+    ("⑪c 公示期 run() → 零点击 + 收工(不算失败)", [GS], case_notice_run),
+]
+
 
 if __name__ == "__main__":
-    # ⭐ 武装推荐弹窗专项**先跑**: 只依赖本轮新帧，历史夹具缺失也不影响它
-    st.run_one("guild_boss 离线自检 · 武装推荐弹窗专项（2026-10-14）", ARMED_SCENES)
+    # ⭐ 两个专项**先跑**: 只依赖各自那轮新帧，历史夹具缺失也不影响它们。
+    #   注意用 st.run 而不是 st.run_one —— run_one 会 raise SystemExit 直接结束脚本。
+    rc = st.run("guild_boss 离线自检 · 武装推荐弹窗专项（2026-10-14）", ARMED_SCENES)
+    rc |= st.run("guild_boss 离线自检 · 公示期专项（2026-10-27）", NOTICE_SCENES)
     if not ensure_fixtures():
         print("[SKIP] 历史场景（真帧夹具缺失，仅跑上方专项目）")
-        raise SystemExit(0)
-    st.run_one("guild_boss 离线自检（真帧回放: 三态/闸门/循环/出击闸门）", SCENES)
+        raise SystemExit(rc)
+    rc |= st.run("guild_boss 离线自检（真帧回放: 三态/闸门/循环/出击闸门）", SCENES)
+    raise SystemExit(rc)

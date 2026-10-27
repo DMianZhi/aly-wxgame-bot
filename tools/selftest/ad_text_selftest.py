@@ -14,12 +14,15 @@
 夹具（真帧，缺了 → SKIP，与其他自检同策略）:
     * _rec_ad_endcard.png   —— 2026-10-13 实测到账帧（当日失效皮肤，835x1516）
     * _run/_ad_state.png 等 —— 2026-10-11 实跑到账/播放帧（818x1507）
+    * _ad_zhongan_endcard.png —— 2026-10-26「众安」皮肤到账帧（815x1507，字重更粗 + 黑描边，
+      旧字形模板只剩 0.807/0.811 → 当天免费扫荡卡被误判成「次数用尽」）
 
 覆盖:
     ① 到账帧: ad_flow 走文字路径点掉关闭（回归 0.91~0.92 被 0.93 闸死的确切病根）
     ② 播放帧: 零点击（安全属性: 文字闸门拦住播放中的「关闭」）
     ③ 阈值余量审计: 闸门两侧余量 ≥0.02（分数取**全候选最高分**）+ 断言生产判定
-       （到账帧全命中 / 播放帧全拦住）
+       （到账帧全命中 / 播放帧全拦住）—— 逐**字形变体**取最优（2026-10-26 变形变体）
+    ④ 换肤字重变体: 「众安」到账帧同样能点掉广告（回归 10-26 的病根）
 
 用法:
     uv run python tools/selftest/ad_text_selftest.py
@@ -34,10 +37,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import cv2  # noqa: E402
 
 from wb import kit, selftest_kit as st  # noqa: E402
-from wb.bot import TEXT_MATCH, _bin_glyph, best_scale_score, match_adaptive  # noqa: E402
-from wb.cfg import SHOTS_DIR, TEMPLATE_PATH  # noqa: E402
+from wb.bot import (TEXT_MATCH, _bin_glyph, _txt_variants, best_scale_score,  # noqa: E402
+                    match_adaptive)
+from wb.cfg import SHOTS_DIR  # noqa: E402
 
 ENDCARD = "_rec_ad_endcard.png"          # 实测到账帧（2026-10-13 失效皮肤）
+ZHONGAN = "_ad_zhongan_endcard.png"      # 实测到账帧（2026-10-26 众安皮肤，字重更粗）
 GONE = "_run/_ad_gone.png"               # 广告已关（负样本）
 STATE = "_run/_ad_state.png"             # 到账帧（旧皮肤）
 S11 = "_run/_adstart_11.png"             # 到账帧（旧皮肤）
@@ -45,26 +50,28 @@ PLAY0 = "_run/_adstart_0.png"            # 播放中（关闭带倒计时 → �
 PLAY5 = "_run/_adstart_5.png"            # 播放中
 PLAY10 = "_run/_adstart_10.png"          # 播放中（白屏闪帧）
 
-ENDCARDS = [ENDCARD, STATE, S11]
+ENDCARDS = [ENDCARD, ZHONGAN, STATE, S11]
 PLAYS = [PLAY0, PLAY5, PLAY10]
 
 
 def _max_score(frame: str, name: str) -> float:
-    """全候选最高分（不管闸门）供余量审计。
+    """全候选 + **全部字形变体**的最高分（不管闸门）供余量审计。
 
     ⚠ 别改回 `match_adaptive(…, threshold=0.0)`: 那是**首个候选**的分（0.0 阈值下
       第一个候选就「命中即停」），会把正常闸门报成调穿（见 bot.best_scale_score）。
+    ⚠ 也别只看 `_txt`: 2026-10-26 起同一句话可能有多份字形变体（换肤后字重变了），
+      审计要跟生产一致 —— 任一变体命中就算命中。
     """
     img = cv2.imread(str(SHOTS_DIR / frame))
-    tpl = cv2.imread(str(TEMPLATE_PATH(f"{name}_txt")))
-    return best_scale_score(img, tpl, pre=_bin_glyph)[0]
+    return max(best_scale_score(img, t, pre=_bin_glyph)[0]
+               for t in _txt_variants(name))
 
 
 def _gate_hit(frame: str, name: str) -> bool:
-    """**生产判定**: 就拿生产用的闸门跑一次 find_on_frame 那条调用。"""
+    """**生产判定**: 与 find_on_frame 的文字路径同口径（逐变体、首个命中即算）。"""
     img = cv2.imread(str(SHOTS_DIR / frame))
-    tpl = cv2.imread(str(TEMPLATE_PATH(f"{name}_txt")))
-    return match_adaptive(img, tpl, TEXT_MATCH[name], pre=_bin_glyph) is not None
+    return any(match_adaptive(img, t, TEXT_MATCH[name], pre=_bin_glyph) is not None
+               for t in _txt_variants(name))
 
 
 def case_endcard(rp):
@@ -113,10 +120,27 @@ def case_margin(rp):
     return not bad, f"异常闸门: {bad or '无'}"
 
 
+def case_zhongan(rp):
+    """④ 换肤字重变体: 2026-10-26「众安」到账帧也能点掉广告。
+
+    当天病根: 字重更粗 + 黑描边 → 基准字形模板只剩 0.807/0.811（<0.86），
+    ad_flow 认不出广告层 → 8s 后判「广告层已消失」→ 免费扫荡卡误报次数用尽。
+    """
+    ok = kit.ad_flow(kit.Screen(st.RECT, dry=False), page="ad_rewarded",
+                     timeout=6.0, interval=2.0)
+    clicks = rp.real_clicks
+    good = (len(clicks) == 1 and 730 <= clicks[0][0] <= 800
+            and 100 <= clicks[0][1] <= 160)
+    if not good:
+        print(f"[!!] 众安到账帧点击异常: {clicks} (期望恰好 1 次且落在右上「关闭」)")
+    return good, f"ad_flow={ok} 点击={clicks}"
+
+
 SCENES = [
     ("到账帧走文字路径点掉广告", [ENDCARD, GONE], case_endcard),
     ("播放帧零点击(文字闸门)", [PLAY0], case_playing),
     ("TEXT_MATCH 闸门余量审计", ENDCARDS + PLAYS, case_margin),
+    ("众安皮肤到账帧走文字变体点掉广告", [ZHONGAN, GONE], case_zhongan),
 ]
 
 if __name__ == "__main__":

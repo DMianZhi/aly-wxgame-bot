@@ -38,6 +38,7 @@ import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from wb import battle, kit  # noqa: E402
+from wb import bot as _bot  # noqa: E402
 from wb.kit import log, nap  # noqa: E402
 
 TH = 0.85
@@ -58,11 +59,20 @@ ARROW_LEFT = (39, 697)      # 左缘「上一个」箭头(暗色样式模板分�
 CHAL_BTN = (511, 1407)      # 「超限挑战」按钮(基准坐标; 811 帧实测中心)
 DONE_TH = 0.90              # hyper_done(挑战成功绿标)阈值: 已击败 1.000 / 未完成 0.693
                             # (中间带很宽, 0.90 稳) —— 绿标在右卡右上角斜角, 左卡绿勾不串台
-NUKE_125_TH = 0.93          # hyper_125(「超限 125%」行)阈值 —— 出击前提(用户口径)
-                            # ⚠ 2026-10-15 重裁: 旧模板在真帧(818x1507)上只有 0.7044
-                            #   (裁自旧版/缩放帧) → **明明显示 125% 却判否** → "经常判断错误
-                            #   不出击"(用户反馈)。新模板紧裁同日真帧: 正验 0.9919,
-                            #   反验「普通 125%」行 0.7954 / 无关页 0.5713 → 0.93 余量充足。
+NUKE_125_TH = 0.80          # hyper_125(「超限 125%」**数字块**)阈值 —— **仅诊断用**(2026-10-27 起不再拦出击)
+                            # ⚠ 2026-10-27 第三次失效(真帧 0.72~0.74，4 个 125% 的 boss
+                            #   一个都没打): 旧模板裁自更早的帧、bbox 还偏了 54px(左边 1/3
+                            #   是背景、右边把「%」切掉) —— 裁完又拿**同一张帧**自检 0.99，
+                            #   这种「自己验自己」天然满分，烂了也看不出来。
+                            #   → 现模板 = 紧裁数字块 + **金色字形二值化**+ y 带(见
+                            #   wb/bot.py::GLYPH_MATCH): 125% 真帧 0.889~0.914 / 106% 0.708 /
+                            #   10% 0.648 / 「普通 125%」独占 0.445 / 无关页 ≤0.51。
+CLOSED_TH = _bot.GLYPH_MATCH["hyper_closed"][0]   # 「挑战已截止」阈值(= wb/bot.py 唯一事实源，别另写一个数)
+                            # 2026-10-27 用户改口径: 详情页排行面板下沿出现这行红金字就打。
+                            # 余量: 8 张实跑真帧 0.932~1.000 / 全库 fixture 反验最高 0.620
+                            # → 上余 +0.182 / 下余 +0.130（见 tools/crop/crop_hyper_closed.py）
+                            # ⚠ 别再拿「同源帧自匹配 1.000」当验证: 那是 hyper_125 烂掉的
+                            #   老路子；正验/反验必须换帧。
 
 STATIONS = {
     "drago":   ("hyper_stn_drago",   "装甲"),
@@ -194,21 +204,56 @@ def already_done(sc: kit.Screen, img=None) -> bool:
 
 
 def nuke_125_ok(sc: kit.Screen, img=None) -> tuple[bool, str]:
-    """出击前提(用户口径): 抗性面板必须显示「超限 125%」才打。
+    """抗性面板是否显示「超限 125%」—— **2026-10-27 起降级为诊断用，不拦出击**。
 
     返回 (是否可打, 诊断文本)。诊断文本带**实测分数**，方便下次误判时一眼定位
     （旧版只返回 bool，模板坏了也看不出来 → 才被误归因成"规则本身错"）。
 
-    ⚠ 2026-10-15 恢复: 此门槛曾在 0cd6a25 被删——当时模板坏(真帧仅 0.7044)、
-       未击败的 boss 全判否 → 看起来像"规则把该打的漏掉了"。重裁后正验 0.9919，
-       按用户维持"必须等于 125%"的口径恢复。
+    ⚠ 2026-10-27 修: 判据本身没坏，是 **hyper_125 模板烂了**(真帧 0.72~0.74，
+      跟「106%」「10%」一个分数档 → 根本分不出数值)。现在模板只留数字块，匹配走
+       金色字形二值化 + y 带，阈值 0.80（余量见 NUKE_125_TH 注释）。
+    ⚠ 同一天用户换口径: 出击前提改成「出现『挑战已截止』」→ 见 challenge_closed()。
+      本函数只再打一行日志（读得到的 boss 还能顺手看到抗性值）。
+    ⚠ img 参数给定时用它（离线自检回放帧，不碰游戏窗口）。
     """
-    hit = _find(sc, "hyper_125", NUKE_125_TH)
+    if img is not None:                   # 离线自检: 直接判回放帧(不碰窗口/替身)
+        hit = _bot.find_on_frame(img, "hyper_125", NUKE_125_TH)
+    else:
+        hit = _find(sc, "hyper_125", NUKE_125_TH)
     if hit is not None:
         return True, f"抗性「超限 125%」命中 @({hit[0]},{hit[1]}) score={hit[2]:.3f}"
-    best = _find(sc, "hyper_125", 0.5)
-    got = f"最佳 {best[2]:.3f} @({best[0]},{best[1]})" if best else "完全未命中"
+    score = None
+    try:
+        score = _bot.glyph_best_score(img if img is not None else sc.grab(), "hyper_125")
+    except Exception:                     # 替身 Screen 没有 grab（walk 自检）
+        score = None
+    got = f"最佳 {score:.3f}" if score else "取不到分数"
     return False, f"抗性非「超限 125%」({got}, 阈值 {NUKE_125_TH})"
+
+
+def challenge_closed(sc: kit.Screen, img=None) -> tuple[bool, str]:
+    """出击前提（用户 2026-10-27 新口径）: 详情页出现「挑战已截止」才打。
+
+    标志位置: 左侧「超限挑战排行」面板下沿那行红金字（基准 y≈620）。
+    判据走 wb/bot.py::GLYPH_MATCH["hyper_closed"]（金色字形二值化 + y 带），
+    因为该行压在渐变面板/星空背景上，整块颜色模板会随背景漂移。
+
+    返回 (是否可打, 诊断文本)；诊断带**实测分数**，模板坏了下一跑就能看出来
+    （hyper_125 就是这么烂了一个多月没人发现的）。
+    """
+    if img is not None:
+        hit = _bot.find_on_frame(img, "hyper_closed", CLOSED_TH)
+    else:
+        hit = _find(sc, "hyper_closed", CLOSED_TH)
+    if hit is not None:
+        return True, f"「挑战已截止」在场 @({hit[0]},{hit[1]}) score={hit[2]:.3f}"
+    score = None
+    try:
+        score = _bot.glyph_best_score(img if img is not None else sc.grab(), "hyper_closed")
+    except Exception:                     # 替身 Screen 没有 grab（walk 自检）
+        score = None
+    got = f"最佳 {score:.3f}" if score else "取不到分数"
+    return False, f"未见「挑战已截止」({got}, 阈值 {CLOSED_TH})"
 
 
 def close_key_popup(sc: kit.Screen) -> bool:
@@ -328,20 +373,22 @@ def one_station(sc: kit.Screen, key: str) -> int:
         if cur is not None:
             seen.append(cur)
         bn = "未见" if cur is None else "可见"
-        # ---- 出击前提(2026-10-15 恢复用户口径): 今日未击败 **且** 抗性「超限 125%」 ----
+        # ---- 出击前提(用户 2026-10-27 口径): 今日未击败 **且** 出现「挑战已截止」 ----
         if already_done(sc):
             log(f"--- {name} 第 {done + skipped + 1}/{BOSS_TOTAL} 场 (名条{bn}): "
                 f"今日已击败(挑战成功绿标) → 跳过")
             skipped += 1
         else:
-            ok125, why125 = nuke_125_ok(sc)
-            if not ok125:
+            closed, why_closed = challenge_closed(sc)
+            if not closed:
                 log(f"--- {name} 第 {done + skipped + 1}/{BOSS_TOTAL} 场 (名条{bn}): "
-                    f"{why125} → 不出击")
+                    f"{why_closed} → 不出击")
                 skipped += 1
             else:
                 log(f"--- {name} 第 {done + skipped + 1}/{BOSS_TOTAL} 场 (名条{bn}) ---")
-                log(f"    出击前提满足: {why125}")
+                log(f"    出击前提满足: {why_closed}")
+                _, why125 = nuke_125_ok(sc)      # 诊断: 顺手记下抗性(不再参与判否)
+                log(f"    抗性参考(仅日志): {why125}")
                 won = False
                 for attempt in (1, 2):      # 失败不计完成, 原地重试一次
                     if fight_one(sc):
@@ -412,6 +459,8 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             log(f"[dry] {name}({tpl}): "
                 + (f"命中 {hit[:2]} score={hit[2]:.3f} → 会点它" if hit
                    else "需先导航到超限页"))
+        log("[dry] 出击前提: 今日未击败 且 详情页出现「挑战已截止」"
+            "(抗性「超限 125%」自 2026-10-27 起只进日志)")
         log("[dry] 计划输出完毕(未点击)")
         return True
 

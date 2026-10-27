@@ -572,15 +572,20 @@ class Screen:
         time.sleep(settle)
         log(f"上拖 {y_from}->{y_to} 完成")
 
-    def shot(self, tag: str, *, force: bool = False) -> Path | None:
-        """留证截图 → shots/_<prefix><tag>.png（dry 默认不落盘）。"""
+    def shot(self, tag: str, *, force: bool = False, fresh: bool = False) -> Path | None:
+        """留证截图 → shots/_<prefix><tag>.png（dry 默认不落盘）。
+
+        fresh=True 强制**新截一帧**，不吃 0.45s 帧缓存。给「证据帧必须等于判定帧/当前画面」
+        的场景用：claim_activity 2026-10-27 就是留证拍到了点击前的首页、而判定说的是面板
+        上的灰钮，证据和结论对不上，白查了一轮。
+        """
         if self.dry and not force:
             log(f"[dry] 会留证截图 shots/_{self.prefix}{tag}.png")
             return None
         import cv2  # 仅落盘时需要
 
         out = SHOTS_DIR / f"_{self.prefix}{tag}.png"
-        cv2.imwrite(str(out), self.grab())
+        cv2.imwrite(str(out), self.grab(fresh=fresh))
         log(f"留证截图 {out.name}")
         if CURRENT is not None:      # --json 契约: 留证截图自动进 shots（零侵入用例）
             CURRENT.add_shot(out.name)
@@ -833,7 +838,12 @@ CLAIM = "claim_btn"
 # 不显示该标记（只能靠「关闭」），再等下去只是白等。
 AD_FALLBACK_AT = 40.0
 # 广告层消失后, 再等这么久都回不来业务页 → 提前收手(见 ad_flow docstring)
-GONE_GRACE = 8.0
+GONE_GRACE = 20.0
+# ⚠ 2026-10-26 8.0 → 20.0: 一次 look 要跑 6 个模板 × 4~5 个缩放候选（实测每拍 **4~5s**），
+#   8s 实际只等于「**连续两拍没认出来**」—— 广告皮肤一换（众安皮肤的字形只差 0.02~0.05），
+#   两拍漏检就把「广告还在播」当成「次数用尽」提前收手（logs/sweep_20261026-124944.log:
+#   t=20.1/24.9 两拍没命中就 gone → code=1）。真正的次数用尽走的是 seen_ad=False 分支
+#   （压根没有广告层），不受这里影响；现在改成 ≥4 拍、20s，多等的代价只有十几秒。
 
 
 def on_ad_page(sc: Screen) -> bool:
@@ -900,6 +910,10 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
       现在: **曾出现过广告层**(4 个标志任一) 且随后连续 gone_grace 秒一个都不在 →
       业务页在 = 'page'; 不在 = 'gone'(交给调用方判「次数用尽/被游戏收掉」)。
       要求"曾出现过"是防误伤「广告播放中压根不显示关闭键」的皮肤。
+      ⚠ 2026-10-26: gone_grace 8→20s。换肤后每拍要 4~5s，8s 只等于两拍漏检就把
+        仍在播放的广告判成「已消失」（免费扫荡卡当天因此 code=1），详见 GONE_GRACE 定义处。
+        同时：计时只看**可操作**标志（跳过卡/领取/关闭/放弃），「已获得奖励」单独在场
+        （关闭键被遮住）不再无限刷新计时 —— 否则卡住页面又变回「白等到 timeout」。
     """
     t0 = now()
     claimed = False
@@ -913,8 +927,16 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
             f"{page}={st[page] is not None}")
         ad_visible = any(st[k] is not None
                          for k in (AD_SKIP, claim, AD_REWARDED, AD_CLOSE, AD_GIVEUP))
+        # 「可操作」= 真能推进一步的标志。**「已获得奖励」单独在场不算** ——
+        #   2026-10-26: 模拟城市那种皮肤广告结束后左上只剩「已获得奖励」、关闭键被
+        #   游戏 logo 盖住（_fs_ad_stuck.png，关闭只有 0.55）→ 已经领到奖但什么也点不了。
+        #   若把它算成"广告层还在"，last_ad 每拍被刷新 → 早退永远不触发 → 又回到 user
+        #   抱怨的「没广告了还在等」。所以: 在场看 5 个标志，计时只看可操作的 4 个。
+        ad_actionable = any(st[k] is not None
+                            for k in (AD_SKIP, claim, AD_CLOSE, AD_GIVEUP))
         if ad_visible:
             seen_ad = True
+        if ad_actionable:
             last_ad = now()
 
         if st[AD_GIVEUP] is not None:
@@ -942,7 +964,7 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
             return "page"
 
         # 广告层消失后早退（见 docstring）
-        if seen_ad and not ad_visible and now() - last_ad >= gone_grace:
+        if seen_ad and not ad_actionable and now() - last_ad >= gone_grace:
             if st[page] is not None:
                 log(f"广告层已消失 {gone_grace:.0f}s、业务页({page})已在 → 结束")
                 return "page"

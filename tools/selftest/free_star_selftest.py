@@ -25,6 +25,7 @@ F = {
     "free": "_rec_exchange_page.png",          # 兑换页·金币在场（星辉未领）
     "claim": "_rec_exchange_claim.png",        # 「恭喜获得 星辉」+ 领取
     "done": "_rec_exchange_claimed.png",       # 已领：金币+红点消失，仍在兑换页
+    "done_live": "_probe_star.png",            # 已领·2026-10-22 09:08 实拍（装饰金币还在）
 }
 
 
@@ -57,11 +58,11 @@ def case_claim(rp):
 
 
 def case_done_guard(rp):
-    """已领态：金币没了 → 必须一次都不点（重复点无收益）。"""
+    """已领态：带角标的金币没了 → 必须一次都不点，且要**判成已领**(不是失败)。"""
     ok = fs.one_claim(sc())
     got = rp.real_clicks
-    good = (ok is False) and not got
-    return good, f"返回={ok}(期望 False) 点击={got}(期望空 → 已领不乱点)"
+    good = (ok == "claimed") and not got
+    return good, f"返回={ok!r}(期望 'claimed') 点击={got}(期望空 → 已领不乱点)"
 
 
 def case_dry(rp):
@@ -86,7 +87,8 @@ if __name__ == "__main__":
         ("首页→寻宝→兑换 导航", [F["home"], F["treasure"], F["free"]], case_goto),
         ("已在兑换页不重复点", [F["free"]], case_already),
         ("金币→抽奖→领取→校验", [F["free"], F["claim"], F["done"]], case_claim),
-        ("已领护栏（金币不在不乱点）", [F["done"]], case_done_guard),
+        ("已领护栏（无角标→判已领且不乱点）", [F["done"]], case_done_guard),
+        ("已领·10-22 实拍帧", [F["done_live"]], case_done_guard),
         ("dry 只出计划且零副作用", [F["free"]], case_dry),
         ("并发锁互斥", [F["free"]], case_lock),
     ])

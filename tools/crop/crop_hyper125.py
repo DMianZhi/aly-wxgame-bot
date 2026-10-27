@@ -1,19 +1,25 @@
 """裁剪「超限 125%」模板(hyper_125) —— boss_hyper 的**出击前提**判据。
 
-⚠ 2026-10-15 重裁原因（用户反馈"明明没有超限 125% 为什么出击"→ 实为反例）:
-   旧模板在真帧(818x1507)上只有 **0.7044**（裁自旧版/缩放帧）→ **明明显示 125%
-   却判否** → "经常判断错误不出击"。重裁后正验 1.000。
-
 判据口径（用户要求，2026-10-15 恢复）: 抗性面板必须显示「超限 125%」才出击。
 
-用法:
-    uv run python tools/crop/crop_hyper125.py                # 裁剪 + 双验证
-    uv run python tools/crop/crop_hyper125.py --dry          # 只验证不写文件
+⚠ 2026-10-27 第三次重裁（用户: "BOSS 超限挑战也失败了"）:
+   前一版模板裁自更早的帧、bbox 还偏了 54px（左边 1/3 是背景、右边把「%」切掉），
+   真帧上只有 **0.72~0.74**，和「106%」「10%」一个分数档 → 4 个真·125% 的 boss 全判否、
+   24 场一场没打。**它为什么没被发现**: 旧脚本拿「裁剪源帧」自己验自己（同位置贴图后
+   再匹配），天然接近满分 → 烂了也永远绿。所以本脚本的验证**不用源帧**:
+     正验 / 反验全部换帧，且带「值不同(106%/10%)」「同一面板另一行(普通 125%)」
+     「无关页面」三类反例。
 
-源帧: shots/probe_hyper_detail.png
-    · 「破晓雷神」详情页, 右侧抗性面板 = 普通 125% / **超限 125%**（该出击的样本）
-    · 目标行 bbox (629,624,793,654)（老模板命中中心 (710,639) 附近）
-⚠ shots/ 不入库: 缺源帧时本工具会提示，模板仍可直接用（已验证过）。
+模板口径变更: 从「整行」改成「**数字块**」+ 金色字形二值化(wb/bot.py::GLYPH_MATCH)。
+   原因: 药丸底占了绝大多数像素，整行匹配时 125% 与 106% 只差 0.02 分，阈值无从下手。
+   二值化后只剩字形可比 → 125% 0.89~0.92 / 106% 0.71 / 10% 0.65。
+
+用法:
+    uv run python tools/crop/crop_hyper125.py            # 裁剪 + 交叉验证
+    uv run python tools/crop/crop_hyper125.py --dry      # 只验证不写文件
+
+源帧: fixtures/_hyp125_pos_a.png（2026-10-27 实跑真帧 818x1507, 抗性 普通125%/超限125%）
+      shots/ 缺失时 wb.selftest_kit 会从 fixtures/ 自动补回。
 """
 from __future__ import annotations
 
@@ -27,12 +33,43 @@ sys.path.insert(0, str(ROOT))
 import cv2  # noqa: E402
 
 from wb import bot  # noqa: E402
+from wb.cfg import SHOTS_DIR  # noqa: E402
+from wb.selftest_kit import FIXTURES_DIR  # noqa: E402
+from tools.cases import boss_hyper as bh  # noqa: E402
 
-SRC = ROOT / "shots" / "probe_hyper_detail.png"
+SRC = "_hyp125_pos_a.png"
 DST = ROOT / "templates" / "hyper_125.png"
-# 目标行 bbox（源帧坐标）: 「超限 125%」整行（含"超限"标签，用于与「普通 125%」区分）
-BBOX = (629, 624, 793, 654)
-TH = 0.93            # 与 boss_hyper.NUKE_125_TH 一致
+# 「超限 125%」药丸里的**数字块**（源帧坐标 818x1507）
+BBOX = (760, 624, 795, 654)
+TH = bh.NUKE_125_TH
+
+# 交叉验证集（都**不是**裁剪源帧）
+POS = [
+    ("_hyp125_pos_b.png", "125% 实跑真帧(另一个 boss)"),
+    ("_hyp_04_detail.png", "125% 旧真帧(2026-10-19)"),
+    ("__hyp3_02_detail.png", "125% 旧真帧(更早)"),
+]
+NEG = [
+    ("_hyp125_neg106.png", "106% 实跑真帧"),
+    ("_hyp125_neg10.png", "10% 实跑真帧"),
+]
+OTHER = ["_sweep_stage_final.png", "_guildboss_page_state.png"]   # 无关页面(有则验)
+
+
+def _frame(name: str):
+    """shots/ 优先，缺了读 fixtures/（裁剪源与验证帧都入库了）。"""
+    for d in (SHOTS_DIR, FIXTURES_DIR):
+        p = d / name
+        if p.is_file():
+            return cv2.imread(str(p))
+    return None
+
+
+def _score(img) -> float | None:
+    hit = bot.find_on_frame(img, "hyper_125", TH)
+    if hit is not None:
+        return hit[2]
+    return bot.glyph_best_score(img, "hyper_125")
 
 
 def main() -> int:
@@ -40,46 +77,69 @@ def main() -> int:
     ap.add_argument("--dry", action="store_true", help="只验证，不写模板")
     args = ap.parse_args()
 
-    if not SRC.exists():
-        print(f"[skip] 源帧缺失（shots/ 不入库）: {SRC.relative_to(ROOT)}")
-        print("       模板已存在则无需重裁；要重裁请先跑 tools/maint/probe_live.py 抓帧。")
+    img = _frame(SRC)
+    if img is None:
+        print(f"[skip] 源帧缺失: {SRC}（shots/ 与 fixtures/ 都没有）")
         return 0
-
-    img = cv2.imread(str(SRC))
     x0, y0, x1, y1 = BBOX
     tpl = img[y0:y1, x0:x1]
-    print(f"裁剪 {tpl.shape[1]}x{tpl.shape[0]}  bbox=({x0},{y0},{x1},{y1})")
+    print(f"裁剪 {tpl.shape[1]}x{tpl.shape[0]}  bbox=({x0},{y0},{x1},{y1})  阈值 TH={TH}")
 
-    # ---- 正验: 必须在源帧命中（旧模板此处仅 0.7044）----
-    hit = bot.match_adaptive(img, tpl, 0.5)
-    ok_pos = hit is not None and hit[2] >= TH
-    print(f"正验 源帧(超限125%) : {hit}  → {'PASS' if ok_pos else 'FAIL'}")
+    bad: list[str] = []
+    pos_scores: list[float] = []
+    neg_scores: list[float] = []
 
-    # ---- 反验1: 相邻「普通 125%」行不得以 ≥TH 命中 ----
-    strip = img[585:622, 620:800]
-    r1 = bot.match_adaptive(strip, tpl, 0.3)
-    ok1 = r1 is None or r1[2] < TH
-    print(f"反验 普通125%行      : {r1}  → {'PASS' if ok1 else 'FAIL'}")
-
-    # ---- 反验2: 无关页面不得命中 ----
-    ok2 = True
-    for name in ("_dbg_before_home.png",):
-        p = ROOT / "shots" / name
-        if not p.exists():
+    for name, what in POS:
+        im = _frame(name)
+        if im is None:
+            print(f"[skip] 正验缺帧 {name}")
             continue
-        im2 = cv2.imread(str(p))
-        r2 = bot.match_adaptive(im2, tpl, 0.3)
-        ok2 = ok2 and (r2 is None or r2[2] < TH)
-        print(f"反验 {name:18s}: {r2}  → {'PASS' if ok2 else 'FAIL'}")
+        s = _score(im) or 0.0
+        pos_scores.append(s)
+        ok = s >= TH
+        bad += [] if ok else [name]
+        print(f"[{'ok  ' if ok else 'FAIL'}] 正验 {name:22s} {what:<26s} {s:.3f}")
 
-    if not (ok_pos and ok1 and ok2):
-        print("\n[FAIL] 验证未通过 → 不写模板（阈值/bbox 需调整）")
+    for name, what in NEG:
+        im = _frame(name)
+        if im is None:
+            print(f"[skip] 反验缺帧 {name}")
+            continue
+        s = _score(im) or 0.0
+        neg_scores.append(s)
+        ok = s < TH
+        bad += [] if ok else [name]
+        print(f"[{'ok  ' if ok else 'FAIL'}] 反验 {name:22s} {what:<26s} {s:.3f}")
+
+    # 反验: 「普通 125%」独占 —— 上一行同为 125% 时必须被 y 带挡住
+    masked = img.copy()
+    masked[620:660, 660:818] = 0
+    s = _score(masked) or 0.0
+    ok = s < TH
+    bad += [] if ok else ["普通行独占"]
+    print(f"[{'ok  ' if ok else 'FAIL'}] 反验 {'普通 125% 独占(超限行涂黑)':<32s} {s:.3f}")
+
+    for name in OTHER:
+        im = _frame(name)
+        if im is None:
+            continue
+        s = _score(im) or 0.0
+        ok = s < TH
+        bad += [] if ok else [name]
+        print(f"[{'ok  ' if ok else 'FAIL'}] 反验 {name:22s} {'无关页面':<26s} {s:.3f}")
+
+    if pos_scores and neg_scores:
+        print(f"\n余量: 正验最低 {min(pos_scores):.3f} / 反验最高 {max(neg_scores):.3f} "
+              f"→ 阈值 {TH}: 上余 {min(pos_scores) - TH:+.3f} / 下余 {TH - max(neg_scores):+.3f}")
+
+    if bad:
+        print(f"\n[FAIL] 验证未通过 {bad} → 不写模板（bbox / y 带 / 阈值需调整）")
         return 1
     if args.dry:
         print("\n[dry] 验证通过，未写文件")
         return 0
     cv2.imwrite(str(DST), tpl)
-    print(f"\n[ok] 已写 {DST.relative_to(ROOT)}（阈值 TH={TH}）")
+    print(f"\n[ok] 已写 {DST.relative_to(ROOT)}（TH={TH}，判据在 wb/bot.py::GLYPH_MATCH）")
     return 0
 
 

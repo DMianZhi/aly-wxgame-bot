@@ -49,6 +49,7 @@ REF_H = 1518               # 入口偏移量基于 812x1518 实测
 CARD1_DY = 122             # 「寻宝下方第一张卡」(活动卡轮播翻页区) 相对寻宝入口的 y 偏移
 CARD_TAPS = 3              # 最多翻几次活动卡轮播
 CARD_POLL = 10.0           # 每次翻页后轮询金卡的最长秒数
+RALLY_WAIT = 6.0           # 点完等目标层出现(入场动画/丢点击都靠它兜住)
 
 HOME, RALLY, CHEST, DANMU, UNKNOWN = "HOME", "RALLY", "CHEST", "DANMU", "?"
 
@@ -95,6 +96,25 @@ def poll(sc: kit.Screen, name: str, min_score: float = TH, timeout: float = CARD
         kit.nap(interval)
 
 
+def wait_state(sc: kit.Screen, want: str | tuple[str, ...], timeout: float = RALLY_WAIT,
+               interval: float = 0.45) -> str:
+    """轮询判层直到目标层出现（超时返回最后一次判定）。
+
+    ⚠ 2026-10-22（批量跑 free_rally 假失败）: 旧写法「点完 nap(2.2) → 单次 state()」
+      抓到的是**入场动画中间帧**（ral_title 还没淡入）→ 明明进了集结页却判 '?'，
+      而 2.6s 后落盘的留证截图反而是完整页面。凡「点完等页面」一律走这里。
+    """
+    wants = (want,) if isinstance(want, str) else tuple(want)
+    end = kit.time.time() + timeout
+    st = state(sc)
+    while st not in wants:
+        if kit.time.time() >= end:
+            return st
+        kit.nap(interval)
+        st = state(sc)
+    return st
+
+
 def enter_rally(sc: kit.Screen) -> bool:
     """首页 → 十年集结页（含活动卡轮播翻页）。"""
     if state(sc) == RALLY:
@@ -128,8 +148,7 @@ def enter_rally(sc: kit.Screen) -> bool:
         log(f"「十年集结」金卡已在屏 {card[:2]} score={card[2]:.3f}")
 
     sc.click(card, "「十年集结」金卡")
-    kit.nap(2.2)
-    st = state(sc)
+    st = wait_state(sc, RALLY)
     log(f"点金卡后 → {st}")
     if st == RALLY:
         return True
@@ -145,8 +164,7 @@ def do_chest(sc: kit.Screen) -> bool:
             log("找不到右下宝箱(ral_chest)")
             return False
         sc.click(ch, "右下宝箱(带红点)")
-        kit.nap(1.7)
-        st = state(sc)
+        st = wait_state(sc, CHEST)
         log(f"点宝箱后 → {st}")
         if st != CHEST:
             log(f"未进入召集宝箱弹窗({st}) → 中止")
@@ -179,8 +197,7 @@ def do_chest(sc: kit.Screen) -> bool:
         sc.shot("fail_back")
         return False
     sc.click(bk, "返回(弹窗 → 集结页)")
-    kit.nap(1.4)
-    st = state(sc)
+    st = wait_state(sc, RALLY)
     log(f"返回后 → {st}")
     if st != RALLY:
         log(f"没回到集结页({st}) → 中止后续")
@@ -197,8 +214,7 @@ def do_danmu(sc: kit.Screen) -> bool:
             log("找不到「发弹幕」(ral_wish)")
             return False
         sc.click(ws, "发弹幕")
-        kit.nap(1.4)
-        st = state(sc)
+        st = wait_state(sc, DANMU)
         log(f"点发弹幕 → {st}")
         if st != DANMU:
             log(f"弹幕面板未出现({st}) → 中止")
@@ -211,8 +227,7 @@ def do_danmu(sc: kit.Screen) -> bool:
         sc.shot("fail_send")
         return False
     sc.click(sd, "发送(第 1 条)")
-    kit.nap(1.7)
-    st = state(sc)
+    st = wait_state(sc, RALLY)
     log(f"发送后 → {st}")
     if st == RALLY:
         log("弹幕已发出 ✓ (面板已关闭)")
@@ -232,8 +247,7 @@ def back_home(sc: kit.Screen) -> bool:
         log("找不到「返回」")
         return False
     sc.click(bk, "返回(集结页 → 首页)")
-    kit.nap(1.7)
-    st = state(sc)
+    st = wait_state(sc, HOME)
     log(f"返回后 → {st}")
     return st == HOME
 

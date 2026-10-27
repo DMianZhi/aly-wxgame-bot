@@ -19,6 +19,7 @@ from __future__ import annotations
 import msvcrt
 import os
 import sys
+import time
 from pathlib import Path
 
 from rich.console import Console
@@ -31,6 +32,7 @@ from wbtui import run as runner
 from wbtui import view
 
 REPO = Path(__file__).resolve().parents[1]
+BATCH_GAP = 1.5          # 用例之间的固定缓冲(秒)，见 _run_batch 里的说明
 
 # msvcrt.getch 的扫描码(方向键首字节 b'\x00'/b'\xe0' + 次字节)
 KEY_UP, KEY_DOWN = b"\x48", b"\x50"
@@ -133,6 +135,11 @@ def _run_batch(console: Console, entries, *, dry: bool) -> None:
     total = len(entries)
     results: list[dict] = []
     for n, e in enumerate(entries, 1):
+        # ⭐ 用例间隔(2026-10-22): 上一条刚点完「返回」/刚结束，游戏还在入场动画里
+        #   会吞掉下一条的第一下点击（留证截图里游戏停在原页）。用例内部另有
+        #   kit.settle() 等画面静下来，这里先给一个固定缓冲，两者互补。
+        if n > 1:
+            time.sleep(BATCH_GAP)
         console.rule(f"[{n}/{total}] {e.title}")
         res, rc, logs, interrupted = runner.run_console(
             console, e.repo, [*argv, "--json"], cwd=REPO,
