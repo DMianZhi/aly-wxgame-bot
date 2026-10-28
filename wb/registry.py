@@ -6,7 +6,7 @@
 
 分组（tools/ 下的四个子目录）
     daily     28 个每日用例   tools/cases/     —— 一个用例一个文件，失败不互相影响
-    crop      19 个裁剪工具   tools/crop/      —— 改坐标/加模板后重跑即可整页重裁
+    crop      20 个裁剪工具   tools/crop/      —— 改坐标/加模板后重跑即可整页重裁
     selftest  29 个测试       tools/selftest/  —— 28 份离线回放自检 + 冒烟
     maint     13 个维护工具   tools/maint/     —— 运行期辅助/体检/文档生成
 
@@ -339,6 +339,9 @@ CROPS = [
             "⭐ gb_armed_ok(「知道了」)**不裁**: 与 claim_btn(「领取」)同款、在 _claimprobe_t0 上 0.946 假命中"
             " → 用例改用标题位置 + ARMED_OK_DY(730) 偏移点击"),
     _e("crop_rally", "十年集结裁剪", CROP, flags="-", note="首页活动卡 + 集结页 + 弹幕面板"),
+    _e("crop_grp_rank", "小组赛结算页裁剪", CROP, flags="-",
+       note="页标 grp_rank_title + 页底「领取奖励」grp_rank_claim（该页无任何返回键，唯一出口；"
+            "双证据才点，负例首页/战绩页 ≤0.64）；供 kit.goto_home 自愈"),
     _e("crop_star", "逐星补给裁剪", CROP, flags="-",
        note="长阶页入口/×5 装置(**必须裁可领态**: 已领后装置整个消失) + 补给面板领5次键/X；"
             "两源图分两次 run_crop，另做跨页核验(4 模板在闯关页/首页须 ≤0.86)"),
@@ -360,9 +363,11 @@ SELFTESTS = [
             "＋TEXT_MATCH 闸门余量审计(到账/播放两侧 ≥0.02，**逐字形变体取最优**) "
             "＋众安皮肤到账帧(2026-10-26 字重更粗 → 补 _txt_v2 变体，回归免费扫荡卡误判次数用尽)"),
     _e("ad_close_selftest", "广告全链路离线自检", SELFTEST, kit=True,
-       note="11 用例：播完页(今日/旧皮肤)→点「关闭」且点击只落顶部浮层、播放中页同样能关、"
+       note="13 用例：播完页(今日/旧皮肤)→点「关闭」且点击只落顶部浮层、播放中页同样能关、"
             "首页帧零点击、goto_home 遇广告页自愈回首页、纯广告页点关闭而非「停手」、"
-            "「恭喜获得」页点领取、goto_home 遇结算页自愈、play_ad 全链路(入口→关闭→领取→回业务页)、"
+            "「恭喜获得」页点领取、goto_home 遇结算页自愈、goto_home 遇小组赛结算页点「领取奖励」自愈"
+            "(含“领取奖励→恭喜获得→领取→首页”两跳链路)、"
+            "play_ad 全链路(入口→关闭→领取→回业务页)、"
             "入口不存在→no_entry 零点击、点了没广告→no_ad fail fast；"
             "回归 2026-10-14 病根(只等 ad_rewarded → 永不点关闭/领取 → 连坐后续用例)"),
     _e("free_stamina_selftest", "免费体力离线自检", SELFTEST, kit=True,

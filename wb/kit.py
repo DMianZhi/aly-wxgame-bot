@@ -663,6 +663,16 @@ def is_home(sc: Screen) -> bool:
 GROUP_POPUP_JOIN = "grp_join"   # 首页常显弹窗「无尽限时小组赛」的「立即参加」
 GROUP_POPUP_X = "grp_x"         # 其右上角 X（等同「稍后参与」，不花钱、不消耗次数）
 GROUP_POPUP_LATER = "grp_later" # 其左下「稍后参与」
+
+# ⚠ 2026-10-28 新增: 「无尽限时小组赛」结算排行页（真帧 fixtures/_grp_rank_page.png）。
+#   该页**既不是首页、也没有任何返回键**（实测 stage_btn 0.378 / ral_back 0.667 /
+#   nav_home 0.513 / eq_back 0.532 / cg_close 0.732 / gd_close 0.633 / grp_x 0.797<0.93）
+#   —— 唯一出口是页底「领取奖励」黄键。不点它 → goto_home 空转 5 轮(~57s)后
+#   「找不到返回键，停手」，游戏被留在该页 → **后面所有用例连坐**。
+#   2026-10-28 09:10~09:19 实测: 无尽模式收尾回首页后游戏自动弹出本页，
+#   act/rw/cr 三条用例全部 code=1（5 张留证帧逐像素差 <1%，确认停在同一页）。
+GROUP_RANK_TITLE = "grp_rank_title"   # 本页页标「无尽限时小组赛」（判页证据）
+GROUP_RANK_CLAIM = "grp_rank_claim"   # 本页页底「领取奖励」（唯一出口 + 点击目标）
 # ↑ 2026-10-25 补: 弹窗**盖在快速扫荡面板上**时，「立即参加」的底色跟首页版不同，
 #   实测分数掉到 0.83（模板含按钮周围的原背景）→ 旧的「立即参加 + X 双条件」判否，
 #   于是 sweep_stage 英雄模式第 3 轮导航失败退场，当天还剩 3 次双倍奖励没用掉。
@@ -688,6 +698,28 @@ def dismiss_group_popup(sc: Screen) -> bool:
         return False
     sc.click(x, "关闭「无尽限时小组赛」弹窗(稍后参与)")
     time.sleep(0.8)
+    return True
+
+
+def claim_group_rank(sc: Screen, *, th: float = TH_STRICT) -> bool:
+    """「无尽限时小组赛」结算排行页 → 点页底「领取奖励」离开该页。
+
+    为什么必须单列一条（不能靠通用返回键）:
+      该页没有 stage_btn(0.378)/ral_back(0.667)/nav_home(0.513)/grp_x(0.797<0.93)
+      → goto_home 无键可点，空转 5 轮后「停手」，把游戏留在该页 →
+      **后面所有用例连坐**（2026-10-28 09:10~09:19 act/rw/cr 三连 code=1 的根因）。
+      触发时机: 无尽模式收尾回到首页后，游戏会**自动弹出**本页（小组赛结算）。
+
+    判据是**双证据**（页标 + 页底黄键）: 「领取奖励」四个字在活动页/奖励中心也有，
+      单看它会误点；页标「无尽限时小组赛」是该页独有（负例最高 0.643）。
+    单击是纯领奖，不消耗次数、不花钱；领完通常会弹「恭喜获得」，
+      由 goto_home 的 claim_if_present 接手。
+    """
+    st = sc.look(GROUP_RANK_TITLE, GROUP_RANK_CLAIM, th=th)
+    title, btn = st.get(GROUP_RANK_TITLE), st.get(GROUP_RANK_CLAIM)
+    if title is None or btn is None or title[2] < th or btn[2] < th:
+        return False
+    sc.click(btn, "领取小组赛奖励(离开结算页)")
     return True
 
 
@@ -729,6 +761,10 @@ def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
             continue
         if claim_if_present(sc):   # 「恭喜获得」结算页 → 点「领取」(不领也是死路: 没返回键)
             stuck = False
+            continue
+        if claim_group_rank(sc):   # 「无尽限时小组赛」结算页 → 点「领取奖励」(该页无任何返回键)
+            stuck = False
+            time.sleep(wait)
             continue
         if sc.dry:
             log(f"[dry] 会点 返回键({BACK_KEY}) 回首页")

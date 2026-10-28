@@ -25,6 +25,9 @@
     ⑨ 入口不存在     → 'no_entry' 且零点击（次数用尽时不乱点）
     ⑩ 点了入口没广告 → 'no_ad' fail fast（不白等到超时）
     ⑪ 广告未满点关闭 → 「暂未获得奖励」确认框 → 点「放弃」退出（不再死点关闭键）
+    ⑫ goto_home 遇「无尽限时小组赛」结算页 → 点页底「领取奖励」再回首页
+       （该页没有任何返回键；不点就空转 57s 后停手 → act/rw/cr 三连 code=1）
+       并验证两跳链路: 领取奖励 → 「恭喜获得」页再领取 → 首页
 
 夹具（真帧；缺了 → SKIP）:
     _diag_explore_stuck.png    2026-10-15 真帧：广告页 + 「暂未获得奖励/是否继续观看视频」
@@ -54,6 +57,7 @@ AD_DONE2 = "_run/_ad_state.png"        # 广告播完（旧皮肤）
 HOME = "_csstest_pill_ok_home.png"     # 首页（非广告）
 AD_CLAIM = "_adclaim_get.png"          # 「恭喜获得」结算页（广告页关掉之后的下一层）
 AD_GIVEUP_F = "_diag_explore_stuck.png"  # 广告页 + 「暂未获得奖励」确认框（2026-10-15 真帧）
+GRP_RANK = "_grp_rank_page.png"       # 「无尽限时小组赛」结算排行页（2026-10-28 三连挂现场）
 FLOAT_Y = 260                          # 顶部广告浮层下界（真实浮层在基准 y≈100~170）
 
 
@@ -174,6 +178,20 @@ def scene_giveup_dialog(rp):
         f"close_ad_page={done}（期望 True）点击={clicks}（期望仅「放弃」@≈(299,871)）"
 
 
+def scene_goto_home_group_rank(rp):
+    """⑫ goto_home 遇「无尽限时小组赛」结算页 → 点「领取奖励」再回首页。
+
+    ⭐ 2026-10-28 现场: 无尽模式收尾回首页后游戏自动弹出本页，而该页**没有任何返回键**
+      （stage_btn 0.378 / ral_back 0.667 / nav_home 0.513 / grp_x 0.797<0.93）
+      → 旧行为是空转 5 轮(~57s)后「找不到返回键，停手」→ 游戏留在该页
+      → **act/rw/cr 三连 code=1**。修复后应点页底「领取奖励」→ 回首页。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    ok = kit.goto_home(sc)
+    good = ok and len(rp.events) >= 1
+    return good, f"goto_home={ok} 点击={len(rp.events)}（期望 True 且先点「领取奖励」）"
+
+
 if __name__ == "__main__":
     st.run_one("广告页兜底关闭 + 收尾自愈自检", [
         ("① 播完页 → 点「关闭」(今日皮肤)", [AD_DONE], scene_close_done),
@@ -189,4 +207,8 @@ if __name__ == "__main__":
         ("⑨ 入口不存在 → no_entry 零点击", [HOME], scene_play_ad_no_entry),
         ("⑩ 点了没广告 → no_ad fail fast", [HOME], scene_play_ad_no_ad),
         ("⑪ 确认框 → 点「放弃」退出(不再死点关闭键)", [AD_GIVEUP_F], scene_giveup_dialog),
+        ("⑫ goto_home 遇小组赛结算页 → 点「领取奖励」自愈",
+         [GRP_RANK, HOME], scene_goto_home_group_rank),
+        ("⑬ 小组赛结算页 → 领取奖励 → 「恭喜获得」→ 领取 → 首页",
+         [GRP_RANK, AD_CLAIM, HOME], scene_goto_home_group_rank),
     ])

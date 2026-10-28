@@ -105,7 +105,7 @@ uv run python tools/cases/void_rift.py --json 2>/dev/null # 只要结果，丢�
 | 27 | 奖励领取 | `uv run python tools/cases/claim_reward.py` | - | `--dry` | 顶栏**第③个**图标(rw_entry, ①任务②邮件都不是——三个都探过) → 奖励面板(X=sweep_close@752,235) → 面板行式「领取」(rw_claim, x=700 列)点**第一个**=游戏自动全领(实测 6 行全橙, 点第 1 行全变灰+恭喜弹窗)；前提=基础任务完成, 无可领时留证收工**不算失败**(rw_claim 天然不命中已领灰行)；这是体力的补给渠道之一(2026-10-10 用户口述) |
 | 28 | 社区奖励(游戏圈点赞/评论+桌面礼包) | `uv run python tools/cases/community_reward.py` | - | `--dry` | 首页「社区奖励」入口(cg_*) → 面板两行: 游戏圈内点赞(0/2)/评论(0/1), 各带「前往」→ 点前往拉起**独立窗口**「微信游戏」(与游戏同 PID, 2099x1312, 只复用 bot.find_game_window) → 游戏圈页签 → 点赞×2(点一个往下翻再点下一个) → 点评论图标开右侧抽屉 → 点输入框 type_text(111) → **打字后才出现的青色「评论」发送键** → 关抽屉 → 右栏「去领取」→ 礼包中心领取 → 回游戏 → 重开面板才会刷新出「领取」(点赞2/2、评论1/1 各一个) → 添加桌面页再领一个 → 回首页。⚠ 四个实测坑(均已固化成防线): ① **已赞图标会变红** → 灰空心 wx_like 匹配不到, 不能拿它当「feed 已加载」判据(备用 wx_comment; 并先滚回 feed 顶部)； ② 抽屉的 X 在 y≈175, 而**窗口自身的 X 在 y≈56** —— 发完评论后抽屉常自动收起, 此时 find 会以 0.915 命中最像的窗口关闭键, 一点就把整个微信窗口关掉(之后抓帧全黑) → 关闭类动作一律加 **y>100 位置守卫**； ③ 「领取」按钮**两页字形/尺寸不同**(游戏圈 144x66 / 添加桌面 238x81, 互匹配仅 0.68) → 两套模板均试(CLAIM_TPLS)； ④ 面板会停在上次的页签 → **无条件点一次「游戏圈」页签**, 否则任务被当成已完成静默跳过。 任务已完成的那一半自动跳过(不重复发公开评论); --skip-wx/--skip-claim/--likes=N 可分段验证 |
 
-### 裁剪工具（`tools/crop/`，19 个）
+### 裁剪工具（`tools/crop/`，20 个）
 
 | # | 用途 | 脚本 | 每日额度 | 开关 | 要点 |
 |---|---|---|---|---|---|
@@ -127,7 +127,8 @@ uv run python tools/cases/void_rift.py --json 2>/dev/null # 只要结果，丢�
 | 16 | 战队捐献裁剪 | `uv run python tools/crop/crop_guild.py` | - | `-` | 含确认弹窗/勾选框/次数不足提示层 |
 | 17 | 战队 BOSS 征讨裁剪 | `uv run python tools/crop/crop_guildboss.py` | - | `-` | gb_entry(战队页卡标题，避开红点/状态字)+gb_max(前提判据)+gb_go(出击)+gb_done+gb_ok+gb_armed_title(每期「本期战术武装」推荐弹窗标题)；gb_ok 必须核验不在征讨页命中(躲 100% 进度条)；gb_done 太大不做区分度矩阵(zone<模板会 assert)；⭐ gb_armed_ok(「知道了」)**不裁**: 与 claim_btn(「领取」)同款、在 _claimprobe_t0 上 0.946 假命中 → 用例改用标题位置 + ARMED_OK_DY(730) 偏移点击 |
 | 18 | 十年集结裁剪 | `uv run python tools/crop/crop_rally.py` | - | `-` | 首页活动卡 + 集结页 + 弹幕面板 |
-| 19 | 逐星补给裁剪 | `uv run python tools/crop/crop_star.py` | - | `-` | 长阶页入口/×5 装置(**必须裁可领态**: 已领后装置整个消失) + 补给面板领5次键/X；两源图分两次 run_crop，另做跨页核验(4 模板在闯关页/首页须 ≤0.86) |
+| 19 | 小组赛结算页裁剪 | `uv run python tools/crop/crop_grp_rank.py` | - | `-` | 页标 grp_rank_title + 页底「领取奖励」grp_rank_claim（该页无任何返回键，唯一出口；双证据才点，负例首页/战绩页 ≤0.64）；供 kit.goto_home 自愈 |
+| 20 | 逐星补给裁剪 | `uv run python tools/crop/crop_star.py` | - | `-` | 长阶页入口/×5 装置(**必须裁可领态**: 已领后装置整个消失) + 补给面板领5次键/X；两源图分两次 run_crop，另做跨页核验(4 模板在闯关页/首页须 ≤0.86) |
 
 ### 测试/自检（`tools/selftest/`，29 个）
 
@@ -137,7 +138,7 @@ uv run python tools/cases/void_rift.py --json 2>/dev/null # 只要结果，丢�
 | 2 | 兑换星辉离线自检 | `uv run python tools/selftest/free_star_selftest.py` | - | `--dry` | 7 用例：导航/已在页/金币→领取→校验/已领护栏(旧夹具)/已领·10-22实拍帧/dry 零副作用/并发锁 |
 | 3 | 寻宝离线自检 | `uv run python tools/selftest/free_treasure_selftest.py` | - | `--dry` | 4 用例：广告中零点击(安全属性)/广告播完才关/按 x 升序双宝箱/dry/并发锁；广告与领取帧为模板合成，底帧为实测帧 |
 | 4 | 广告文字识别离线自检 | `uv run python tools/selftest/ad_text_selftest.py` | - | `--dry` | 4 用例（3 套真帧皮肤 + 播放帧）：到账帧走**白色字形路径**点掉广告(2026-10-13 换肤后 ad_rewarded 颜色模板只剩 0.91~0.92 被 0.93 闸死的确切病根) ＋播放帧零点击(播放中「关闭」二字已在，但左药丸没有「已获得奖励」→ 文字闸门拦住) ＋TEXT_MATCH 闸门余量审计(到账/播放两侧 ≥0.02，**逐字形变体取最优**) ＋众安皮肤到账帧(2026-10-26 字重更粗 → 补 _txt_v2 变体，回归免费扫荡卡误判次数用尽) |
-| 5 | 广告全链路离线自检 | `uv run python tools/selftest/ad_close_selftest.py` | - | `--dry` | 11 用例：播完页(今日/旧皮肤)→点「关闭」且点击只落顶部浮层、播放中页同样能关、首页帧零点击、goto_home 遇广告页自愈回首页、纯广告页点关闭而非「停手」、「恭喜获得」页点领取、goto_home 遇结算页自愈、play_ad 全链路(入口→关闭→领取→回业务页)、入口不存在→no_entry 零点击、点了没广告→no_ad fail fast；回归 2026-10-14 病根(只等 ad_rewarded → 永不点关闭/领取 → 连坐后续用例) |
+| 5 | 广告全链路离线自检 | `uv run python tools/selftest/ad_close_selftest.py` | - | `--dry` | 13 用例：播完页(今日/旧皮肤)→点「关闭」且点击只落顶部浮层、播放中页同样能关、首页帧零点击、goto_home 遇广告页自愈回首页、纯广告页点关闭而非「停手」、「恭喜获得」页点领取、goto_home 遇结算页自愈、goto_home 遇小组赛结算页点「领取奖励」自愈(含“领取奖励→恭喜获得→领取→首页”两跳链路)、play_ad 全链路(入口→关闭→领取→回业务页)、入口不存在→no_entry 零点击、点了没广告→no_ad fail fast；回归 2026-10-14 病根(只等 ad_rewarded → 永不点关闭/领取 → 连坐后续用例) |
 | 6 | 免费体力离线自检 | `uv run python tools/selftest/free_stamina_selftest.py` | - | `--dry` | 5 用例：首页假阳性帧(合成 stamina_close 0.897≈实测 0.904)旧判在场/新判不在场＋收尾零点击＋首页仍点体力入口＋真弹窗仍判在场(灰键 0.73 非免费)＋次数耗尽全链路点真 X 收尾；修 POPUP_TH=0.95（默认 0.86 会把首页轮播误判成弹窗） |
 | 7 | 十年集结离线自检 | `uv run python tools/selftest/free_rally_selftest.py` | - | `--dry` | 6 用例：全链路 9 点逐步比对金标准 / 已领跳过 / 未知页中止 / dry / --no-wish / 并发锁 |
 | 8 | BOSS 超限挑战离线自检 | `uv run python tools/selftest/boss_hyper_selftest.py` | - | `--dry` | 8 用例(6 张真帧 + 4 张 125% 判据真帧 + 3 合成)：判页+名条窄 ROI＋确认弹窗 start 优先绝不点蓝X(回归坑①)＋fight_one 主链路＋walk 双向扫掠(#6 反向 6/6)＋已击败绿标跳过＋无「挑战已截止」零出击＋**「挑战已截止」真帧判据(跑生产 challenge_closed: 8 张真帧命中/同帧涂掉该行·无关页不命中)**＋诊断项「超限125%」模板健康度＋dry；⚠ 2026-10-27: 缺 3 张真帧(__hyp4_01_dialog 等)时旧版整份 SystemExit(0) → 7 个场景全静默 SKIP, 连「非125%零出击」反了都没人发现; 现已改为逐场景 SKIP |
@@ -478,10 +479,10 @@ wb/registry.py     用例注册表（清单单一事实源：smoke 校验与 REA
 wb/selftest_kit.py 离线回放脚手架（实测帧 + 点击驱动状态机，零消耗验证分支）；导入时把 fixtures/ 里缺的真帧补回 shots/（只补缺的）
 wb/croplab.py      模板裁剪/校验共享库（先校验后落盘）
 tools/cases/       28 个每日用例: free_stamina, free_sweep, free_gift, free_explore, redeem_code, sweep_stage, boss_mode, boss_hyper, void_rift, friend_stamina, meteor_trap, laser_maze, missile_hunt, free_treasure, free_turn, free_star, free_rally, guild_donate, guild_boss, clear_stamina, clear_bag, quick_advance, s_advance, star_supply, endless_world, claim_activity, claim_reward, community_reward
-tools/crop/        19 个模板裁剪工具: crop_quickadv, crop_sadv, crop_adgiveup, crop_rdhome, crop_home, crop_stage, crop_boss, crop_boss_flash, crop_hyper, crop_hyper_closed, crop_hyper125, crop_rift, crop_treasure, crop_turn, crop_exchange, crop_guild, crop_guildboss, crop_rally, crop_star
+tools/crop/        20 个模板裁剪工具: crop_quickadv, crop_sadv, crop_adgiveup, crop_rdhome, crop_home, crop_stage, crop_boss, crop_boss_flash, crop_hyper, crop_hyper_closed, crop_hyper125, crop_rift, crop_treasure, crop_turn, crop_exchange, crop_guild, crop_guildboss, crop_rally, crop_grp_rank, crop_star
 tools/selftest/    29 个测试: free_turn_selftest, free_star_selftest, free_treasure_selftest, ad_text_selftest, ad_close_selftest, free_stamina_selftest, free_rally_selftest, boss_hyper_selftest, boss_mode_selftest, guild_donate_selftest, quick_advance_selftest, guild_boss_selftest, sweep_stage_selftest, clear_stamina_selftest, endless_world_selftest, friend_stamina_selftest, star_supply_selftest, geom_selftest, scale_window_selftest, missile_hunt_selftest, void_rift_selftest, claim_activity_selftest, claim_reward_selftest, meteor_trap_selftest, s_advance_selftest, json_contract_selftest, wbtui_selftest, redeem_code_selftest, smoke
 tools/maint/       13 个维护工具: capture_fixtures, sync_fixtures, live_check, battle_watch, close_popup, probe_live, probe_hyper_detail, probe_panel, probe_star, docs, build_digits, build_bscore_digits, build_mcount_digits
-templates/         按钮模板图（263 张，由 crop_* 用例与运行期裁剪产出）
+templates/         按钮模板图（265 张，由 crop_* 用例与运行期裁剪产出）
 shots/             截图：snap_* 校准源、*_selftest 判层夹具、montage 预览（运行产物，不入库）
 fixtures/          自检真帧入库区（无损重压的真帧 + MANIFEST，见 maint/sync_fixtures）
 ```
