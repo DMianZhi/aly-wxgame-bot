@@ -16,6 +16,8 @@
     templates/qa_auto.png       选料面板「自动选择」蓝键
     templates/qa_mok.png        选料面板「确认」蓝键
     templates/qa_confirm.png    二次确认弹窗「确认」绿键
+    templates/qa_explow.png     「所选经验材料不足，无法快速进阶」弹窗文案(弹窗标志)
+    templates/qa_explow_pick.png 弹窗内蓝色「选择经验」键(关弹窗入口: 点它→选料面板→X)
     shots/quickadv*_crops.csv / *_montage.png
 
 坐标基于 814x1507 实测帧（同 845x1521 基准尺度，进代码前用 client_to_ref 归一）。
@@ -54,6 +56,7 @@ QTY = "_qa_s5_qty.png"          # 数量面板 (± 展开 + 确定)
 MAT = "_qa_s9_exp.png"          # 选料面板「选择材料」(自动选择/确认)
 DLG = "_qa_s12_done.png"        # 二次确认弹窗 (取消/确认)
 RES = "_qa_s13_result.png"      # 「恭喜获得」结果页 (领取)
+EXPLOW = "_qa_s19_explow.png"   # 「所选经验材料不足」弹窗 (选择经验 / 快速扫荡)
 
 # (x, y, w, h) —— 814x1507 实测帧坐标
 ENTRY = (378, 1283, 128, 58)    # 「快速进阶」绿键
@@ -73,6 +76,12 @@ MTITLE = (328, 212, 155, 46)    # 「选择材料」
 AUTO = (647, 1197, 135, 60)     # 「自动选择」蓝键
 MOK = (309, 1274, 197, 66)      # 「确认」蓝键
 CONFIRM = (462, 866, 231, 72)   # 二次确认弹窗「确认」绿键
+
+# ⚠ 「所选经验材料不足」弹窗帧是 843x1507(不是 814) → 本组必须显式 ref_size=(843,1507),
+#   坐标就是在这张帧上量的(不转基准、不缩放 → 裁出来与真机像素完全一致)。
+EXPLOW_REF = (843, 1507)
+EXPLOW_TEXT = (196, 682, 478, 34)    # 「所选经验材料不足，无法快速进阶」(蓝色字块)
+EXPLOW_PICK = (164, 872, 232, 68)    # 弹窗内蓝色「选择经验」键(点它 → 开「选择材料」面板)
 
 # 跨页核验: (模板, 帧, 说明, 期望命中[, 负样本上限])
 CROSS = [
@@ -97,6 +106,14 @@ CROSS = [
     ("qa_confirm", DLG, "二次确认弹窗确认(必须命中)", True),
     ("qa_confirm", DETAIL, "详情页不该有二次确认弹窗的确认", False),
     ("qa_go", LIST, "列表页不该有进阶黄键(列表页没有黄键)", False),
+    ("qa_explow", EXPLOW, "材料不足弹窗标志(必须命中)", True),
+    ("qa_explow_pick", EXPLOW, "材料不足弹窗「选择经验」蓝键(必须命中)", True),
+    ("qa_explow", DETAIL, "详情页不该有材料不足弹窗文案", False),
+    ("qa_explow_pick", DETAIL, "详情页的「选择经验」是绿键, 不该命中蓝键模板", False),
+    ("qa_explow", MAT, "选料面板不该有材料不足文案", False),
+    ("qa_explow_pick", MAT, "选料面板不该有材料不足蓝键", False),
+    ("qa_explow", DLG, "二次确认弹窗不该有材料不足文案", False),
+    ("qa_explow_pick", RES, "结果页不该有材料不足蓝键", False),
 ]
 NEG_LIMIT = 0.70
 
@@ -159,6 +176,12 @@ def main() -> int:
     weak += run_crop(
         {"qa_confirm": (*CONFIRM, "二次确认弹窗「确认」绿键")},
         tag="quickadv_dlg", shot=DLG,
+    )
+    weak += run_crop(
+        {"qa_explow": (*EXPLOW_TEXT, "材料不足弹窗文案「所选经验材料不足，无法快速进阶」"),
+         "qa_explow_pick": (*EXPLOW_PICK, "材料不足弹窗「选择经验」蓝键")},
+        tag="quickadv_explow", shot=EXPLOW, ref_size=EXPLOW_REF,
+        reuse=["sweep_close"],
     )
     bad = cross_check()
     print(f"=== 薄弱模板 {weak} / 跨页核验失败 {bad} ===")

@@ -62,7 +62,6 @@ def _case_detail2(expect_w, label, frame):
 
 
 def _case_go(expect: bool, label: str):
-    """详情页「快速进阶」黄键在场性(2026-10-16: 灰键=「当前指定消耗的装备已无法进阶」)。"""
     def fn(rp):
         img = rp.imgs[0]
         s = sa.go_ready(_Sc(img), img)
@@ -70,6 +69,24 @@ def _case_go(expect: bool, label: str):
             f"{label}: 黄像素占比 {s:.2f} (阈值 {sa.GO_YELLOW_MIN}) 期望"
             + ("可进阶" if expect else "灰键不可进阶"))
     return fn
+
+
+def _case_tab(expect: int, label: str):
+    """页签**选中态**判据(2026-10-30 实跑 logs/sadv_20261030-164209.log)。
+
+    事故: 四张页签模板只裁了一种状态(qa_tab_plane=选中态, 其余=未选中态) →
+    列表页不在战机页签时 qa_tab_plane 掉到 0.53~0.78 → 「✗ 未找到 页签「战机」」,
+    而 to_list 静默忽略失败 → 在副武器列表上按「战机」跑(进阶掉了「高能爆破弹」)。
+    修法: 选中态 = 白字(r,g,b 全 >190, 占比 5~11%), 未选中 = 亮蓝字(严格 0.000)
+    → qa.tab_selected 用白像素占比判, 与模板状态无关。
+    """
+    def fn(rp):
+        got = sa.qa.tab_selected(_Sc(rp.imgs[0]))
+        return got == expect, f"选中页签={got} 期望={expect}({label})"
+    return fn
+
+
+_TAB_IDX = {lb: i for i, (_k, lb) in enumerate(sa.qa.TABS)}   # 与 qa.TABS 同序: 战机/装甲/副武器/僚机
 
 
 TABS = [
@@ -97,4 +114,8 @@ if __name__ == "__main__":
                   ("详情页「快速进阶」黄键在场→受得进阶", ["_sadv_user_detail.png"],
                    _case_go(True, "黄键源图")),
                   ("详情页灰键→判不可进阶(提前收手)", ["_sadv_user_detail2.png"],
-                   _case_go(False, "灰键源图(当前指定消耗的装备已无法进阶)"))])
+                   _case_go(False, "灰键源图(当前指定消耗的装备已无法进阶)"))]
+
+               # 页签选中态(2026-10-30 实跑: 只裁了一种状态的页签模板 → 「找不到战机页」)
+               + [(f"页签选中态「{lb}」", [fr], _case_tab(_TAB_IDX[lb], lb))
+                  for lb, fr, _e, _n in TABS])

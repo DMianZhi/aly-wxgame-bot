@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
@@ -258,6 +259,33 @@ TH_EXPOVER = 0.92           # 正帧 1.0 / 反帧 None → 取 0.92 留余量
 EXP_OVER_ADJ_DXY = (-141, 189)
 
 
+def _wait_claim(sc: kit.Screen, timeout: float) -> bool:
+    """等「领取」可点并点掉; 返回是否点到。
+
+    ⚠ 2026-10-30: 「恭喜获得」弹层入场有 ~4s 飞入/闪光动画, 期间 claim_btn 被亮幕
+      压到 TH_CLAIM(0.92) 以下(留证帧同一个弹层 0.6s 后实测 0.969) —— 固定 4 探
+      (~2.4s) 会假报「未找到 领取」。改为探到 timeout 秒。
+    点完复核弹层是否真关(历史坑: 点击被游戏吞), 还开着就补点, 最多 2 次。
+    """
+    end = time.monotonic() + timeout
+    while True:
+        hit = qa._find(sc, "claim_btn", qa.TH_CLAIM)
+        if hit is not None:
+            break
+        if time.monotonic() >= end:
+            return False
+        kit.nap(0.5)
+    for i in range(3):
+        sc.click(hit, f"领取(恭喜获得){'' if i == 0 else f'补点{i}'}")
+        kit.nap(qa.NAP_UI)
+        hit = qa._find(sc, "claim_btn", qa.TH_CLAIM)
+        if hit is None:
+            return True
+        log("⚠ 点了「领取」弹层没关(点击被吞) → 补点")
+    log("✗ 「领取」点不动 → 交给上层留证")
+    return False
+
+
 def _exp_over(sc: kit.Screen, img=None) -> bool:
     """「经验过多」提示条在场？(用户实测: 升蓝时经验够会弹, 此时继续=浪费)
 
@@ -279,6 +307,8 @@ def refine_row_s(sc: kit.Screen) -> int:
     返回成功进阶次数; -1 = 中途出错。
     ⚠ 弹「经验过多」提示条 → 点掉并**停止整个用例**(2026-10-12 用户口径:
       经验已超出国标, 再升也是浪费)。
+    ⚠ 弹「所选经验材料不足」弹窗 → 关掉(不点快速扫荡), **本行放弃、继续下一行**
+      (2026-10-31 用户口径: 两用例同款行为)。
     """
     done = 0
     for rnd in range(1, qa.ROW_MAX + 1):
@@ -346,6 +376,10 @@ def refine_row_s(sc: kit.Screen) -> int:
                 log("⚠ 弹出「经验过多」提示 → 经验已够, 升蓝到此为止(停止整个用例)")
                 _dismiss_exp_over(sc)
                 return STOP_ALL
+            # ⭐ 2026-10-31 用户口径: 「所选经验材料不足」→ 关弹窗, 本行放弃, **继续下一行**
+            r = qa.skip_if_exp_low(sc, rnd)
+            if r is not None:
+                return r
             return -1
         # 二次确认弹窗(可能因「今日不再提示」被勾过而不出现) → 只点绿确认, 不碰勾选框
         for _ in range(6):
@@ -360,8 +394,17 @@ def refine_row_s(sc: kit.Screen) -> int:
                 break
             if qa._find(sc, "claim_btn", qa.TH_CLAIM) is not None:
                 break
+            # ⭐ 2026-10-31 用户口径: 「所选经验材料不足」弹窗 → 点蓝「选择经验」+ 面板 X 关掉,
+            #   本行放弃, 继续下一行(绝不点绿「快速扫荡」= 花扫荡资源)。
+            r = qa.skip_if_exp_low(sc, rnd)
+            if r is not None:
+                return r
             kit.nap(0.8)
-        if not qa._tap(sc, "claim_btn", "领取(恭喜获得)", th=qa.TH_CLAIM, tries=4):
+        # ⚠ 2026-10-30 实跑(logs/sadv_20261030-164209.log): 「恭喜获得」弹层入场有
+        #   ~4s 的飞入/闪光动画, 期间 claim_btn 被亮幕压到 0.92 阈值下 —— 旧 tries=4
+        #   (~2.4s) 连续 4 探全灭, 留证帧却是**同一个**弹层(0.6s 后实测 0.969 命中),
+        #   「✗ 未找到 领取」+ 停手整行都是假的。→ 探到 ~7s, 只有真的连弹层都不出才失败。
+        if not _wait_claim(sc, 7.0):
             log("✗ 升蓝后没等到「恭喜获得」弹层 → 留证")
             sc.shot(f"fail_claim_s_{rnd}")
             return -1
@@ -477,7 +520,7 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
             qa._close_any(sc)
             return STOP_ALL
         if got == qa.REFINE_SKIP:
-            log(f"页签「{label}」跳过该行 → 处理下一行")
+            log(f"页签「{label}」跳过该行(经验材料不足) → 处理下一行")
             qa._close_any(sc)
             continue
         if got < 0:

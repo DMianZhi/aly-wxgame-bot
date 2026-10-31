@@ -51,12 +51,14 @@ TH = 0.86                # 通用阈值
 TH_ADJ = 0.90            # 「调整数量」: 与「确定」同类同位置(互命中 0.789) → 抬高
 TH_CLAIM = 0.92          # 「领取」: 多页同款(弹层实测 0.945) → 抬高
 TH_ENTRY = 0.88          # 「快速进阶」入口绿键
+TH_EXPLOW = 0.90         # 「所选经验材料不足」弹窗(文字行 / 蓝色「选择经验」)
 
 REF = (814, 1507)        # 模板与坐标的实测帧尺寸
 NAP_UI = 0.7             # 普通界面反应(用户明确要求加快 → 每次点击后都有 page() 复判兜底)
 NAP_FAST = 0.08          # ± 连点间隔
 NAP_OPEN = 1.2           # 点开详情页/关页
-REFINE_SKIP = -2         # refine_row: 成本闸门不过 → 跳过该行(不是错误)
+REFINE_SKIP = -2         # refine_row: 成本闸门不过 / 材料不足 → 跳过该行(不是错误)
+EXPLOW_PICK = (280, 914)  # 兜底: 材料不足弹窗里「选择经验」蓝键中心(基准坐标, 模板失配时用)
 COST_IOU = 0.72           # 闸门门限。实测: 夹具金标准帧 1.000; 真机 845 宽 0.857
 #   ⚠ 2026-10-14 窗口缩到 831x1507 时掉到 0.7855 —— 游戏按分辨率**重绘**字（笔画粗细差 15%），
 #     与位置无关（扫过 ±26/±3 找最优位仍是 0.7855）→ 0.80 会误报「成本不是 5538」。
@@ -99,6 +101,12 @@ HOME, WH, BAG, LIST, DETAIL, MAT, DIALOG, RESULT, UNKNOWN = (
 
 TABS = (("plane", "战机"), ("armor", "装甲"), ("sub", "副武器"), ("wing", "僚机"))
 
+# 页签中心(基准 845x1521 坐标)。页签栏位置固定, 不随选中态移动 → 切页签用固定
+# 基准坐标点(再复验选中态), 不拿模板去找位置(见 tab_selected 的 2026-10-30 事故)。
+TAB_X = (156, 304, 449, 599)
+TAB_Y = 1299
+TAB_WHITE_MIN = 0.02      # 选中态白字像素占比实测 0.047~0.110; 未选中严格 0.000
+
 PLAN = """[dry] 计划:
   首页 --(warehouse_btn)--> 仓库 --(wh_bag)--> 背包 --(qa_entry)--> 列表页「选择快速进阶装备」
   四页签 战机/装甲/副武器/僚机, 每个页签:
@@ -107,6 +115,8 @@ PLAN = """[dry] 计划:
           数量面板: 每槽「−」点到变灰(清零), 数出绿槽件数; 绿槽「+」×2 → 确定
           选择经验 → 自动选择 → 确认
           快速进阶(黄) → 二次确认弹窗(只点绿确认, 不动「今日不再提示」) → 领取
+          ⚠ 弹「所选经验材料不足」→ 点蓝「选择经验」→ 关「选择材料」面板,
+            本行放弃、继续下一行(绝不点绿「快速扫荡」)
         材料刷新后重复, 直到绿槽 < 2(不再硬凑)
         详情页 X → 直接回背包 → 重进列表页 → 重点页签
   收尾: 统一回首页"""
@@ -134,6 +144,117 @@ def _tap(sc: kit.Screen, name: str, label: str, *, th: float = TH, tries: int = 
     except FileNotFoundError:
         log(f"✗ 模板 {name}.png 不存在")
         return False
+
+
+def exp_low(sc: kit.Screen, img=None) -> bool:
+    """「所选经验材料不足，无法快速进阶」弹窗在场？
+
+    ⚠ 2026-10-31 真机真帧(shots/_qa_s19_explow.png): 点完「快速进阶」黄键后弹出，
+      盖在**详情页上**(标题栏/黄键都还在 → page() 仍判 DETAIL)，**点弹窗外面关不掉**，
+      弹窗本身也没有 X。两个按钮: 蓝「选择经验」/ 绿「快速扫荡」。
+      用户口径: 遇到它就是材料不够了 → **关掉弹窗、放弃本行、继续下一行**；
+      ⛔ 绝不点绿「快速扫荡」(要花扫荡资源)。
+
+    判据 = 弹窗第一行固定文案 qa_explow (正验 1.0) 为主，蓝色「选择经验」qa_explow_pick
+    为备(文字模板在窗口缩放时更敏感，两个都不命才算不在场)。
+    """
+    try:
+        st = sc.look("qa_explow", "qa_explow_pick")
+    except FileNotFoundError:      # 模板缺一半也不炸(逐步补模板用)
+        return _find(sc, "qa_explow", TH_EXPLOW) is not None
+    return _hit(st, "qa_explow", TH_EXPLOW) or _hit(st, "qa_explow_pick", TH_EXPLOW)
+
+
+def dismiss_exp_low(sc: kit.Screen, *, note: str = "") -> bool:
+    """关掉「所选经验材料不足」弹窗；返回 True = 场上已无该弹窗。
+
+    关闭路径(2026-10-31 真机实测): 点弹窗**蓝色「选择经验」** → 打开「选择材料」面板
+    → 点该面板右上 X(sweep_close) → 回到详情页(弹窗已消失)。
+    ⛔ 不点绿「快速扫荡」(花资源)、不点弹窗外侧(点不掉)。
+    兜底: 模板匹配不到蓝键时用基准坐标 EXPLOW_PICK 点一下(真机实测该键位置固定)。
+    """
+    for i in range(3):
+        if not exp_low(sc):
+            return True
+        if i == 0:
+            log(f"⚠ 「所选经验材料不足，无法快速进阶」{note} → 点蓝「选择经验」再关面板(不点快速扫荡)")
+            sc.shot("exp_low" + (f"_{note}" if note else ""), force=True)
+        if not _tap(sc, "qa_explow_pick", "「选择经验」(材料不足弹窗)", th=TH_EXPLOW, tries=2):
+            sc.click_base(*EXPLOW_PICK, "「选择经验」(材料不足弹窗·兜底坐标)")
+        kit.nap(NAP_OPEN)
+        # 选料面板开了 → 用它的 X 关(实测 X 直接回详情页, 弹窗随之消失)
+        _tap(sc, "sweep_close", "X(关「选择材料」面板)", tries=2, wait=NAP_OPEN)
+        kit.nap(NAP_UI)
+        if not exp_low(sc):
+            log("✅ 材料不足弹窗已关掉 → 本行放弃, 继续下一行")
+            return True
+        log(f"⚠ 材料不足弹窗还在(第{i + 1}次) → 重试")
+    sc.shot("exp_low_stuck", force=True)
+    return False
+
+
+def skip_if_exp_low(sc: kit.Screen, rnd: int = 0) -> int | None:
+    """"点击没落到预期按钮"时的一次兜底判定: 是材料不足弹窗 → 关它并返回 REFINE_SKIP。
+
+    返回 None = 不是该弹窗(调用方按原逻辑当错误处理)。
+    """
+    if not exp_low(sc):
+        return None
+    log(f"⚠ 第 {rnd} 轮弹出「所选经验材料不足，无法快速进阶」→ 关掉弹窗, 本行收手(继续下一行)")
+    if not dismiss_exp_low(sc, note=f"r{rnd}"):
+        log("✗ 材料不足弹窗关不掉 → 交给上层留证停手")
+    return REFINE_SKIP
+
+
+def tab_selected(sc, img=None, *, fresh: bool = False) -> int | None:
+    """当前选中的页签下标(0 战机 / 1 装甲 / 2 副武器 / 3 僚机)；判不出 → None。
+
+    ⚠ 2026-10-30 实跑(logs/sadv_20261030-164209.log)事故: 四个页签模板只裁了
+      **一种状态** —— qa_tab_plane 恰好是「选中态」, 其余三个是「未选中态」。
+      列表页一打开若当前**不在**战机页签(那次是「快速进阶」入口点丢了、第二次点击
+      落在列表页页签栏 x=456 上, 把页签切成了副武器), qa_tab_plane 掉到
+      0.53~0.78(<0.86) → 「✗ 未找到 页签「战机」」; 而 to_list 又把这次失败
+      **静默忽略**直接 return True → 在**副武器列表**上按「战机」跑。
+      铁证: 那轮「战机」进阶掉的是副武器「高能爆破弹」, 而战机页签里 4 行有料
+      装备一行没动。
+      选中/未选中只差**字色**: 选中=白字(r,g,b 全 >190, 占比 5~11%), 未选中=
+      亮蓝字(白像素严格 0.000) → 用白像素占比判, **与模板状态无关**。
+      四张页签夹具(741x1385)+ 真机 843x1507 实测均一次判对。
+    """
+    img = sc.grab(fresh=True) if fresh else (sc.grab() if img is None else img)
+    best_i, best_v = None, 0.0
+    for i, x in enumerate(TAB_X):
+        cx, cy = _bot.ref_to_client(x, TAB_Y, sc.w, sc.h)
+        roi = img[max(0, cy - 25):cy + 25, max(0, cx - 55):cx + 55]
+        if roi.size == 0:
+            continue
+        b, g, r = (roi[:, :, k].astype(int) for k in (0, 1, 2))
+        v = float(((r > 190) & (g > 190) & (b > 190)).mean())
+        if v > best_v:
+            best_i, best_v = i, v
+    return best_i if best_v >= TAB_WHITE_MIN else None
+
+
+def goto_tab(sc: kit.Screen, tab: str, label: str) -> bool:
+    """切到指定页签并**复验选中态**; 已经在目标页签就不点(省一次白点)。
+
+    ⚠ 以前 to_list 是 `_tap(qa_tab_*)` 后**不看成败**直接 return True ——
+      点失败就会在错误页签的列表上继续点装备(2026-10-30 事故的第二个洞)。
+    """
+    idx = [t[0] for t in TABS].index(tab)
+    if tab_selected(sc) == idx:
+        log(f"页签「{label}」已是选中态 → 不点")
+        return True
+    for i in range(3):
+        sc.click_base(TAB_X[idx], TAB_Y, f"页签「{label}」(第{i + 1}次)")
+        kit.nap(NAP_UI)
+        cur = tab_selected(sc, fresh=True)
+        if cur == idx:
+            return True
+        log(f"⚠ 点了页签「{label}」但选中态没过去(当前={cur}) → 重试")
+    log(f"✗ 页签「{label}」切不过去 → 留证停手(不在别的页签上冒险)")
+    sc.shot(f"fail_tab_{tab}")
+    return False
 
 
 def page(sc: kit.Screen) -> str:
@@ -767,7 +888,10 @@ def pick_row(sc: kit.Screen, visited: list[np.ndarray]) -> int | None:
 # ----------------------------------------------------------------- 详情页一轮
 
 def refine_row(sc: kit.Screen) -> int:
-    """把一行榨到绿槽 < 2。返回成功进阶次数; -1 = 中途出错。"""
+    """把一行榨到绿槽 < 2。返回成功进阶次数; -1 = 中途出错。
+
+    REFINE_SKIP = 成本闸门不过 / 弹「所选经验材料不足」→ 本行放弃, 由上层关页继续下一行。
+    """
     done = 0
     for rnd in range(1, ROW_MAX + 1):
         img = sc.grab()
@@ -832,11 +956,14 @@ def refine_row(sc: kit.Screen) -> int:
         if not _tap(sc, "qa_ok", "确定(数量面板)"):
             return -1
         if not _tap(sc, "qa_pickexp", "选择经验"):
-            return -1
+            r = skip_if_exp_low(sc, rnd)
+            return -1 if r is None else r
         if not _tap(sc, "qa_auto", "自动选择"):
-            return -1
+            r = skip_if_exp_low(sc, rnd)
+            return -1 if r is None else r
         if not _tap(sc, "qa_mok", "确认(选料面板)"):
-            return -1
+            r = skip_if_exp_low(sc, rnd)
+            return -1 if r is None else r
         # ★ 兜底闸门: 消耗金币 != 5538 时告警留证(用户确认这批行本就该进阶,
         #   所以默认**只告警不拦**(GATE_BLOCK=False); 固定金额只是「超验幽灵」一件的价格,
         #   其他装备价格不同(实测 2019/1500 等)会把行全挡住。要收紧改 GATE_BLOCK=True)。
@@ -846,21 +973,28 @@ def refine_row(sc: kit.Screen) -> int:
             if GATE_BLOCK:
                 return REFINE_SKIP
         if not _tap(sc, "qa_go", "快速进阶"):
-            return -1
+            r = skip_if_exp_low(sc, rnd)
+            return -1 if r is None else r
         # 二次确认弹窗(可能因「今日不再提示」被勾过而不出现) → 只点绿确认, 不碰勾选框
         # ⭐ 2026-10-14 实跑踩坑: 只点**一次** sc.click 会**丢点击** —— 实测点完确认 6s 后
         #   弹窗还在(_quickadv_fail_claim_1.png)，而后面的 _tap(claim_btn) 一直等不到
         #   → 误判「进阶后没等到恭喜获得」。与 guild_donate 同款病(间隔太短的连点被游戏丢)。
         #   修法: 点后**复核弹窗是否真关了**, 没关就再点(最多 4 次)。
-        for i in range(4):
+        for i in range(5):
             e = _find(sc, "qa_confirm")
-            if e is None:
-                break                        # 弹窗已关 → 正常
-            sc.click(e, "确认(二次弹窗)" + ("" if i == 0 else f"·重试{i + 1}"))
-            kit.nap(1.0)                     # 等游戏响应(太快会丢点击)
+            if e is not None:
+                sc.click(e, "确认(二次弹窗)" + ("" if i == 0 else f"·重试{i + 1}"))
+                kit.nap(1.0)                 # 等游戏响应(太快会丢点击)
+                continue
             if _find(sc, "claim_btn", TH_CLAIM) is not None:
-                break
-        # ⚠ 若 4 次后弹窗仍在 → 下面的 _tap(claim_btn) 会失败并留证(fail_claim)，不硬闯
+                break                        # 弹窗已关 + 结果页来了 → 正常
+            # 首个空窗才判一次「材料不足」: 它紧跟着黄键出现, 不必每轮都等
+            if i == 0:
+                kit.nap(0.8)                 # 弹层入场 <0.6s
+                r = skip_if_exp_low(sc, rnd)
+                if r is not None:
+                    return r
+        # ⚠ 若 5 轮后弹窗仍在 → 下面的 _tap(claim_btn) 会失败并留证(fail_claim)，不硬闯
         if not _tap(sc, "claim_btn", "领取(恭喜获得)", th=TH_CLAIM, tries=4):
             log("✗ 进阶后没等到「恭喜获得」弹层 → 留证")
             sc.shot(f"fail_claim_{rnd}")
@@ -873,7 +1007,11 @@ def refine_row(sc: kit.Screen) -> int:
 # ----------------------------------------------------------------- 导航
 
 def _close_any(sc: kit.Screen) -> bool:
-    """把详情/列表/选料面板用 X 关掉(实测 X 从详情页直接回背包)。"""
+    """把详情/列表/选料面板用 X 关掉(实测 X 从详情页直接回背包)。
+
+    ⚠ 先收「材料不足」弹窗: 它盖在详情页上且没 X, 直接点 X 是点不动的。
+    """
+    dismiss_exp_low(sc, note="close")
     return _tap(sc, "sweep_close", "X关闭", tries=2, wait=NAP_OPEN)
 
 
@@ -912,8 +1050,8 @@ def to_list(sc: kit.Screen, tab: str, label: str) -> bool:
         p = page(sc)
         log(f"当前页面: {p}")
         if p == LIST:
-            _tap(sc, f"qa_tab_{tab}", f"页签「{label}」", tries=2, wait=NAP_OPEN)
-            return True
+            # ⚠ 必须复验选中态(见 goto_tab): 切不过去就停手, 绝不在别的页签上继续跑
+            return goto_tab(sc, tab, label)
         if p == BAG:
             if not _tap(sc, "qa_entry", "快速进阶入口", th=TH_ENTRY):
                 return False
@@ -963,7 +1101,7 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
             break
         got = refine_row(sc)
         if got == REFINE_SKIP:
-            log(f"页签「{label}」跳过该行(成本闸门不过) → 处理下一行")
+            log(f"页签「{label}」跳过该行(成本闸门/经验材料不足) → 处理下一行")
             _close_any(sc)
             continue
         if got < 0:

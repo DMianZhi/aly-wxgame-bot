@@ -62,6 +62,9 @@ ART = "_qa_s18_artframe.png"        # 真帧(812x1518, 2026-10-10 真机): 第2�
                                     # 大片橙纹 → 旧颜色判据 0.556 误判 S 整行跳过(回归锁)
 G1 = "_ts_qa_g1"                    # 绿槽只有 1 件的清槽序列
 G2 = "_ts_qa_ghost"                 # 「假数量」序列: 清槽报 5 件, 真持有只有 1 件
+EXPLOW = "_qa_s19_explow.png"       # 真帧(843x1507, 2026-10-31): 「所选经验材料不足」弹窗
+C_EXPLOW_PICK = (280, 906)          # 弹窗蓝「选择经验」
+C_EXPLOW_SWEEP = (630, 906)         # 弹窗绿「快速扫荡」—— ⛔ 绝不能点(花扫荡资源)
 
 # 金标准坐标: 全部**从夹具帧实测**(模板命中中心), 不是手填
 C_ADJ = (711, 618)          # qa_adj「调整数量」
@@ -288,6 +291,91 @@ def case_full_round(rp):
                   f"误点勾选框={near_box}(期望空) 总点击={len(clicks)}")
 
 
+def case_exp_low(rp):
+    """⑥b 2026-10-31 「所选经验材料不足」弹窗: 认出 → 蓝「选择经验」+ 面板 X 关掉 → 放弃本行。
+
+    真帧 EXPLOW 是 **843x1507**(其余夹具 814x1507) → 不回放整轮(坐标系不同), 只喂
+    两张该帧尺寸的图给 MiniSc(点击即换帧的假 Screen), 断言:
+      ① 弹窗帧判 True；② 「关掉后」帧(把弹窗区抹成详情页底色)判 False；
+      ③ 关闭路径 = 点蓝「选择经验」→ 点 X，**绝不点**绿「快速扫荡」、不点领取；
+      ④ skip_if_exp_low 返回 REFINE_SKIP(本行放弃、继续下一行, 不是报错)。
+    """
+    img = rp.imgs[0]
+    clean = img.copy()
+    strip = img[380:430, 60:780]                 # 详情页暗底一条
+    for y in range(600, 1000, 50):
+        clean[y:y + 50, 40:810] = cv2.resize(strip, (770, 50))
+
+    hit_dlg = qa.exp_low(_MiniSc([img]))
+    hit_clean = qa.exp_low(_MiniSc([clean]))
+    sc1 = _MiniSc([img, clean])
+    closed = qa.dismiss_exp_low(sc1, note="ut")
+    sc2 = _MiniSc([img, clean])
+    skip = qa.skip_if_exp_low(sc2, 1)
+
+    def near(pts, c, tol=50):
+        return [p for p in pts if abs(p[0] - c[0]) <= tol and abs(p[1] - c[1]) <= tol]
+
+    pts1, pts2 = sc1.taps, sc2.taps
+    bad = near(pts2, C_EXPLOW_SWEEP)
+    good = (hit_dlg and not hit_clean and closed and skip == qa.REFINE_SKIP
+            and not bad and len(pts1) == 2 and len(pts2) == 2)
+    return good, (f"弹窗帧判={hit_dlg}(期望 True) 关掉后判={hit_clean}(期望 False) "
+                  f"关闭成功={closed} skip={skip}(期望 {qa.REFINE_SKIP}) "
+                  f"点击={pts1} 误点快速扫荡={bad}(期望空)")
+
+
+class _MiniSc:
+    """只实现 exp_low/dismiss_exp_low 用到的接口；每次点击换下一帧，零真实 IO。
+
+    ⚠ 模板走生产 qa._find → sc.find/look, 所以这里必须实现 look 且语义与
+      kit.Screen.look 一致(返回 {name: hit|None})。
+    """
+
+    def __init__(self, imgs):
+        self.imgs = imgs
+        self.i = 0
+        self.taps: list[tuple[int, int]] = []
+        self.shots: list[str] = []
+        h, w = imgs[0].shape[:2]
+        self.w, self.h = w, h
+
+    def _img(self):
+        return self.imgs[min(self.i, len(self.imgs) - 1)]
+
+    def look(self, *names, th=None, fresh=False):
+        out = {}
+        for n in names:
+            t = qa._tpl(n)
+            r = None if t is None else _bot.match_adaptive(self._img(), t, 0.5)
+            out[n] = r if (r is not None and r[2] >= qa.TH) else None
+        return out
+
+    def find(self, name, th=None):
+        return self.look(name, th=th)[name]
+
+    def click(self, hit, label, **kw):
+        self.taps.append((hit[0], hit[1]))
+        self.i += 1
+
+    def click_base(self, x, y, label, **kw):
+        self.taps.append((x, y))
+        self.i += 1
+
+    def tap(self, name, *, th=None, wait=0.9, tries=3, label=None):
+        for _ in range(tries):
+            hit = self.find(name, th)
+            if hit:
+                self.taps.append((hit[0], hit[1]))
+                self.i += 1
+                return True
+        return False
+
+    def shot(self, tag, **kw):
+        self.shots.append(tag)
+        return None
+
+
 def case_green_one(rp):
     """⑥ 绿槽只剩 1 件 → 数字牌直接读出来 → **一下「−」都不点**, 零进阶。"""
     got = qa.refine_row(_sc(rp))
@@ -418,10 +506,16 @@ def scene_frames() -> dict:
 
 
 def main() -> int:
-    if not ensure_fixtures():
-        return 0
-    f = scene_frames()
+    ok_fix = ensure_fixtures()
+    # 不依赖「整轮帧组」的场景: 只吃 EXPLOW 一帧(缺帧则本场景 SKIP, 其余照跑)
     scenes = [
+        ("材料不足弹窗 → 关掉、本行放弃(2026-10-31)", [EXPLOW], case_exp_low),
+    ]
+    if not ok_fix:
+        print("[SKIP] 缺真帧组 → 只跑不依赖整轮帧组的场景")
+        return st.run("quick_advance 离线自检", scenes)
+    f = scene_frames()
+    scenes += [
         ("判层专场(8 张真帧: 弹窗/暗幕顺序陷阱)", [c[0] for c in PAGES], case_pages),
         ("绿装判据校准(只认边框绿, 不认图面偏绿)", [DETAIL], case_green_calib),
         ("列表扫描校准(扫出绿装行 + 落点)", [LIST], case_list_scan),
