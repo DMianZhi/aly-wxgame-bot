@@ -65,6 +65,9 @@ G2 = "_ts_qa_ghost"                 # 「假数量」序列: 清槽报 5 件, �
 EXPLOW = "_qa_s19_explow.png"       # 真帧(843x1507, 2026-10-31): 「所选经验材料不足」弹窗
 C_EXPLOW_PICK = (280, 906)          # 弹窗蓝「选择经验」
 C_EXPLOW_SWEEP = (630, 906)         # 弹窗绿「快速扫荡」—— ⛔ 绝不能点(花扫荡资源)
+GATE_NEG = "_qa_gate_43966.png"     # 真帧(816x1507, 2026-11-02 事故): 消耗金币 **43966**
+#   当时闸门只告警 → 照样点了黄键 → 经验被一次性烧光(用户报的 bug)。
+#   ⚠ 独立命名(拷自当时留证 _quickadv_cost_mismatch_1.png): 留证名会被下次实跑重写。
 
 # 金标准坐标: 全部**从夹具帧实测**(模板命中中心), 不是手填
 C_ADJ = (711, 618)          # qa_adj「调整数量」
@@ -325,6 +328,88 @@ def case_exp_low(rp):
                   f"点击={pts1} 误点快速扫荡={bad}(期望空)")
 
 
+class _Still:
+    """单帧假 Screen: cost_ok 只要 grab()。"""
+
+    def __init__(self, img):
+        self.img = img
+
+    def grab(self, *_a, **_k):
+        return self.img
+
+
+def _patch_5538(img):
+    """把事故帧的金币区**盖成 5538** → 闸门正样本(不必再找一张真帧)。
+
+    模板 qa_cost5538 本就是从这块区域裁的(带深蓝底 + 白字), 按 COST_RECT 的映射位置
+    贴回去, 与 cost_ok 的判定口径完全一致 → 正样本 IoU 期望 ≈1.0。
+    """
+    t = qa._tpl("qa_cost5538")
+    if t is None or img is None:
+        return None
+    out = img.copy()
+    H, W = out.shape[:2]
+    b0, b1, b2, b3 = qa.COST_RECT
+    x0 = max(0, round(b0 * W / 845))
+    y0 = max(0, round(b1 * H / 1521))
+    ww = max(4, round(b2 * W / 845))
+    hh = max(4, round(b3 * H / 1521))
+    out[y0:y0 + hh, x0:x0 + ww] = cv2.resize(t, (ww, hh), interpolation=cv2.INTER_NEAREST)
+    return out
+
+
+def case_cost_gate(rp):
+    """⑦b 成本闸门(2026-11-02 事故回归): 金币不是 5538 → **绝不点快速进阶**。
+
+    事故: 09:41 那轮金币 43966(融合核弹), 旧代码只「告警」→ 照样点了黄键 ——
+    「快速进阶」是一次打到极限品质, 一按就把整管经验烧光。
+    断言三层:
+      ① 事故真帧 → cost_ok False(闸门判「不是 5538」);
+      ② 同一帧把金币区盖成 5538 → cost_ok True(好行不能被误拦, 否则用例啥也不干);
+      ③ 控制流: cost_ok False → 返回 REFINE_SKIP 且**一次都没点 qa_go**;
+         cost_ok True → 照常点 qa_go(证明拦截没把正常链路带坏)。
+    """
+    from unittest import mock
+
+    img = rp.imgs[0]
+    neg = qa.cost_ok(_Still(img))
+    pos_img = _patch_5538(img)
+    pos = qa.cost_ok(_Still(pos_img)) if pos_img is not None else False
+
+    sc = _sc(rp)
+    taps: list[str] = []
+
+    def flow(gate_ok: bool) -> int:
+        """用真帧当画布、识别层全打桩, 只看**控制流**。"""
+        taps.clear()
+        cols = iter([[2], []])          # 第 2 轮就「已无绿装」→ 放行路径恰好进阶 1 次
+        with mock.patch.object(qa, "green_cols", lambda s, im: next(cols, [])), \
+                mock.patch.object(qa, "panel_count", lambda s, i, im=None: 10), \
+                mock.patch.object(qa, "drain_slot", lambda s, i: 10), \
+                mock.patch.object(qa, "_enabled", lambda *_a, **_k: True), \
+                mock.patch.object(qa, "cost_ok", lambda s: gate_ok), \
+                mock.patch.object(qa, "skip_if_exp_low", lambda s, rnd=0: None), \
+                mock.patch.object(
+                    qa, "_find",
+                    lambda s, name, *_a, **_k:
+                    (0, 0, 0.99) if name == "claim_btn" else None), \
+                mock.patch.object(
+                    qa, "_tap",
+                    lambda s, name, label="", **_k: (taps.append(name) or True)), \
+                mock.patch.object(sc, "shot", lambda *_a, **_k: None):
+            return qa.refine_row(sc)
+
+    got_block = flow(False)
+    no_go = "qa_go" not in taps
+    got_ok = flow(True)
+    did_go = "qa_go" in taps
+    good = (neg is False and pos is True and got_block == qa.REFINE_SKIP and no_go
+            and got_ok == 1 and did_go)
+    return good, (f"事故帧(43966)判={neg}(期望 False) 盖成5538后判={pos}(期望 True) "
+                  f"闸门拦→返回={got_block}(期望 {qa.REFINE_SKIP}) 拦后点快速进阶={not no_go}(期望 False) "
+                  f"放行→进阶={got_ok}(期望 1) 放行点快速进阶={did_go}(期望 True)")
+
+
 class _MiniSc:
     """只实现 exp_low/dismiss_exp_low 用到的接口；每次点击换下一帧，零真实 IO。
 
@@ -510,6 +595,7 @@ def main() -> int:
     # 不依赖「整轮帧组」的场景: 只吃 EXPLOW 一帧(缺帧则本场景 SKIP, 其余照跑)
     scenes = [
         ("材料不足弹窗 → 关掉、本行放弃(2026-10-31)", [EXPLOW], case_exp_low),
+        ("成本闸门(金币≠5538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
     ]
     if not ok_fix:
         print("[SKIP] 缺真帧组 → 只跑不依赖整轮帧组的场景")

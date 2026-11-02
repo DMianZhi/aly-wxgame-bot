@@ -64,8 +64,9 @@ COST_IOU = 0.72           # 闸门门限。实测: 夹具金标准帧 1.000; 真
 #     与位置无关（扫过 ±26/±3 找最优位仍是 0.7855）→ 0.80 会误报「成本不是 5538」。
 #     真帧 5538 实测 0.7855 必须通过；而**只差一位**(5536)IoU 掉到 ~0.55 → 0.72 仍安全。
 #     （试过 bbox 归一化后再比：反而降到 0.72，因为金币图标被算进 bbox → 弃用）
-# (字模取自 814 宽旧帧, 缩放后仍有差异); 不符价的帧远低于此。且闸门已改告警不拦,
-# 门限只影响日志噪声, 不影响行为。
+# (字模取自 814 宽旧帧, 缩放后仍有差异); 不符价的帧远低于此。
+COST_TRIES = 3            # 闸门读数次数: 转场/弹层没散干净时单帧会读塌(实测 0.035) →
+#   等一拍重读, 只为减少「误拦」; 读多少次都低于门限才算「不是 5538」。
 COST_RECT = (379, 810, 116, 30)   # 详情页「消耗资源」金币数字(基准坐标)
 S_TH = 0.55              # S 徽标判据: 团块填充率下限(tile_s 现在返回合格徽标团的 fill)
 # 2026-10-10 重写为「团块几何」四约束(面积/紧实/填充/悬浮位, 见 S_CC_MIN 处标定):
@@ -82,7 +83,11 @@ DRY_SCROLL_GIVEUP = 4    # 连续这么多次滑屏都**没产出新行** → �
                          #   到底判据在**绿装稀疏(ys 为空)**时会被短路 → 一路滑满 SCROLL_MAX。
                          #   该判据保留(更准), 本条是不依赖绿格的兜底; 一旦真的产出新行会
                          #   在下方 return y, 所以这个计数只会因「连续无新行」而累加。
-GATE_BLOCK = False       # 成本闸门是否拦截(False=只告警留证); 见 refine_row 里的说明
+GATE_BLOCK = True        # 成本闸门**拦截**(2026-11-02 用户口径): 金币不是 5538 → 不点快速进阶,
+#   本行放弃(REFINE_SKIP)、继续下一行。旧值 False(只告警)已被实跑证伪:
+#   09:41 那轮金币 43966(融合核弹)照样点了黄键 → 「快速进阶」是**一次打到极限品质**,
+#   一次就把整管经验烧光。闸门是「确认选料后、点黄键前」的免费检查点, 拦下零消耗。
+#   ⚠ 副作用(已知且接受): 非 5538 价位的装备行会被跳过。要临时放开改成 False。
 SAME_ROW_DIFF = 12.0     # 行裁剪「同一条」判定: 逐像素平均差阈值
 ROW_MAX = 12             # 单行最多进阶几轮(防呆)
 
@@ -538,21 +543,11 @@ def _white_mask(img):
     return ((r > 170) & (g > 170) & (b > 170) & (np.abs(r - b) < 60)).astype(np.uint8)
 
 
-def cost_ok(sc: kit.Screen) -> bool:
-    """详情页「消耗资源」金币是否正好 **5538**? —— 兜底闸门(用户明确要求)。
-
-    不是 5538 就说明选的装备或数量不对, 这时**不能**点快速进阶(会白烧材料)。
-    为什么用白字掩码 IoU 而不是模板匹配: 「5538」/「5536」这种只差一位的数,
-    归一化相关仍有 ~0.9, 门限分不开; 掩码里差一位就丢 ~1/4 面积 → IoU 掉到 0.8 以下。
-    闸门落在「选料面板确认后、快速进阶前」—— 这一步还没花任何金币/材料, 是免费检查点。
-    """
-    t = _tpl("qa_cost5538")
-    if t is None:
-        log("⚠ 成本闸门: 模板缺失 → 跳过检查")
-        return True
+def _cost_iou(sc: kit.Screen, t) -> float | None:
+    """单帧读一次「消耗资源」金币白字与 5538 字模的 IoU; 截不到帧返回 None。"""
     img = sc.grab()
     if img is None or img.size == 0:
-        return False
+        return None
     H, W = img.shape[:2]
     cands = []
     # 再算一份「按真帧尺寸(REF)」映射的 —— 离线自检替身窗口尺寸可能与夹具帧不一致,
@@ -577,11 +572,41 @@ def cost_ok(sc: kit.Screen) -> bool:
             if t.shape[:2] != r.shape[:2] else t
         a, b = _white_mask(r), _white_mask(rr)
         ious.append(float((a & b).sum()) / max(1, int((a | b).sum())))
-    if not ious:
-        return False
-    iou = max(ious)
-    log(f"成本闸门: 金币白字 IoU={iou:.3f} (需 ≥{COST_IOU})")
-    return iou >= COST_IOU
+    return max(ious) if ious else 0.0
+
+
+def cost_ok(sc: kit.Screen) -> bool:
+    """详情页「消耗资源」金币是否正好 **5538**? —— 硬闸门(用户明确要求)。
+
+    不是 5538 就说明选的装备/品质不对, 这时**绝不能**点快速进阶:「快速进阶」是
+    **一次打到极限品质**, 一按就把整管经验烧光(2026-11-02 实跑事故: 金币 43966 的
+    融合核弹照样点了黄键 → 经验被耗尽)。闸门落在「选料面板确认后、点黄键前」——
+    这一步还没花任何金币/材料, 是免费检查点, 拦下零消耗。
+    为什么用白字掩码 IoU 而不是模板匹配: 「5538」/「5536」这种只差一位的数,
+    归一化相关仍有 ~0.9, 门限分不开; 掩码里差一位就丢 ~1/4 面积 → IoU 掉到 0.8 以下。
+    读数兜底: 转场/弹层没散干净时单帧会读塌(实测 0.035) → 重读 COST_TRIES 次取最高,
+    仍不过才判「不是 5538」(宁拦不放: 拦错只是少进阶一行, 放过就是烧光经验)。
+    """
+    t = _tpl("qa_cost5538")
+    if t is None:
+        log("⚠ 成本闸门: 模板缺失 → 跳过检查")
+        return True
+    best = 0.0
+    for attempt in range(1, COST_TRIES + 1):
+        iou = _cost_iou(sc, t)
+        if iou is None:
+            log("⚠ 成本闸门: 截不到画面 → 判为不通过(不点快速进阶)")
+            return False
+        best = max(best, iou)
+        if best >= COST_IOU:
+            log(f"成本闸门: 金币白字 IoU={best:.3f} (需 ≥{COST_IOU})"
+                + ("" if attempt == 1 else f", 第 {attempt} 次读数"))
+            return True
+        if attempt < COST_TRIES:
+            kit.nap(0.35)          # 转场/弹层散开需要时间 → 等一拍再读
+    log(f"成本闸门: 金币白字 IoU={best:.3f} (需 ≥{COST_IOU}, 已重读 {COST_TRIES} 次) "
+        f"→ 判定「不是 5538」")
+    return False
 
 
 # ----------------------------------------------------------------- 列表页扫描
@@ -964,14 +989,17 @@ def refine_row(sc: kit.Screen) -> int:
         if not _tap(sc, "qa_mok", "确认(选料面板)"):
             r = skip_if_exp_low(sc, rnd)
             return -1 if r is None else r
-        # ★ 兜底闸门: 消耗金币 != 5538 时告警留证(用户确认这批行本就该进阶,
-        #   所以默认**只告警不拦**(GATE_BLOCK=False); 固定金额只是「超验幽灵」一件的价格,
-        #   其他装备价格不同(实测 2019/1500 等)会把行全挡住。要收紧改 GATE_BLOCK=True)。
+        # ★ 硬闸门: 消耗金币 != 5538 → **绝不点快速进阶**(2026-11-02 用户口径)。
+        #   「快速进阶」是一次打到极限品质, 按一下就把整管经验烧光 —— 实跑事故: 金币
+        #   43966 的融合核弹先「告警」再照样点黄键, 经验当场见底。此处是「确认选料后、
+        #   点黄键前」的免费检查点: 拦下 = 关面板退行, 零消耗; 放过 = 不可逆。
         if not cost_ok(sc):
-            log(f"⚠ 第 {rnd} 轮成本不是 5538(告警) → 已留证")
             sc.shot(f"cost_mismatch_{rnd}", force=True)
             if GATE_BLOCK:
+                log(f"✗ 第 {rnd} 轮成本不是 5538 → 拦住, **不点快速进阶**"
+                    f"(本行放弃, 零消耗; 留证 cost_mismatch_{rnd})")
                 return REFINE_SKIP
+            log(f"⚠ 第 {rnd} 轮成本不是 5538(告警, GATE_BLOCK=False → 仍会点黄键) → 已留证")
         if not _tap(sc, "qa_go", "快速进阶"):
             r = skip_if_exp_low(sc, rnd)
             return -1 if r is None else r
