@@ -36,6 +36,27 @@ pyautogui.MINIMUM_SLEEP = 0.03
 _WM_INPUTLANGCHANGEREQUEST = 0x0050   # 请求窗口切换输入语言
 _KLF_ACTIVATE = 0x0001                # LoadKeyboardLayoutW 标志
 
+WARN_SINK = None      # kit.run_case 注入: 让底层告警也落进用例日志(见 _warn)
+
+
+def _warn(msg: str) -> None:
+    """底层告警统一出口：优先交给 kit 写日志，没有 sink 时退化到 stderr。
+
+    ⚠ 2026-11-02: 前台守卫失败原来只 `print` 到 stderr —— **日志文件里根本没有**。
+    而「跑着跑着闪退」的现场恰好断在 click_xy 里（那条 warn 之后），排查时最关键
+    的一条线索压根没落盘。现在走 sink 一起进日志。
+    """
+    if WARN_SINK is not None:
+        try:
+            WARN_SINK(msg)
+            return
+        except Exception:  # noqa: BLE001  sink 自己坏了也不能挡住点击路径
+            pass
+    try:
+        print(f"[warn] {msg}", file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001  父进程没了也别抛
+        pass
+
 
 # --------------------------------------------------------------- 窗口与截屏
 
@@ -800,8 +821,7 @@ def _ensure_foreground(rect: WinRect) -> bool:
             if user32.GetForegroundWindow() == rect.hwnd:
                 time.sleep(0.15)
                 return True
-    print("[warn] 游戏窗口未能置于前台，点击可能落在其他窗口上；请手动点一下游戏窗口",
-          file=sys.stderr)
+    _warn("游戏窗口未能置于前台，点击可能落在其他窗口上；请手动点一下游戏窗口")
     return False
 
 

@@ -54,6 +54,18 @@ _LOG_PATH: Path | None = None
 _LOG_ENABLED = True     # False = 完全不落盘（离线自检会关掉，避免刷一堆 log）
 FRAME_TTL = 0.45        # 截屏帧缓存时长(秒)；离线回放置 0 —— 回放帧是固化的, 缓存会跳帧
 
+# ---------------------------------------------------------------- 崩溃/卡死留痕（2026-11-02）
+# 背景: 快速进阶实跑两次「跑着跑着就没了」—— 日志停在半句话(10:13:05 一次点击那行),
+#       没有 [fail] 异常、没有留证、Windows 事件日志里也没有 Application Error,
+#       只靠现有日志**无法区分**是①原生崩溃(段错误/访问冲突) ②被外部杀掉 ③自己正常退出。
+# 对策三件套(只取证, 不改用例行为): faulthandler 抓原生崩溃栈 / atexit 落「进程退出」/
+#       静默看门狗在长时间无日志时把**全线程栈**写进日志(卡在 PrintWindow/SendInput 看得见)。
+_LAST_LOG_TS = 0.0      # 最近一次 log() 的墙钟时间(看门狗用)
+_FHD = None             # faulthandler 的输出句柄(进程级, 常开)
+_EXIT_HOOKED = False
+_WATCHDOG_STARTED = False
+HANG_WARN = 120.0       # 连续这么久没日志 → 打一次栈(纯提示, 不杀进程)
+
 
 def open_case_log(prefix: str = "") -> Path:
     """把后续 log() 同步写到 logs/<prefix>_<时间戳>.log，返回路径。
@@ -108,10 +120,20 @@ def log(msg: str, *, _step: bool = True) -> None:
     副作用：_step=True 时，若本行是「语义节点」（以 ⚠/✗/✓/√/→ 开头），自动登记进
     --json 的 steps（v1 的零侵入做法，见 Result）。
     """
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", file=sys.stderr, flush=True)
+    # ⚠ 2026-11-02: stderr 已被关掉(TUI/终端被关、管道断开)时 print 会抛
+    #   BrokenPipeError/OSError —— 旧版没人接 → 在 except 里再 log 又抛一次 →
+    #   进程原地「闪退」、日志停在最后一行、连 [fail] 都留不下(这次排查踩的坑)。
+    #   现在吞掉写 stderr 的失败，**日志继续落盘**，用例不受影响。
+    global _LAST_LOG_TS
+    _LAST_LOG_TS = time.time()
+    line = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except (BrokenPipeError, OSError, ValueError):   # 父进程没了也别把用例带走
+        pass
     if _LOG_FH is not None:               # 同步落盘一份（见 open_case_log）
         try:
-            _LOG_FH.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+            _LOG_FH.write(f"{line}\n")
             _LOG_FH.flush()
         except Exception:  # noqa: BLE001
             pass
@@ -125,6 +147,91 @@ def banner(title: str, *, plan: str = "", dry: bool = False) -> None:
     if dry and plan:
         for line in plan.strip().splitlines():
             log(line)
+
+
+def enable_crash_dump() -> None:
+    """开 faulthandler：原生崩溃(段错误/访问冲突)时把 **C 栈**落进 logs/_faulthandler.log。
+
+    为什么需要: 这类崩溃不走 Python 异常 → 没有 traceback、没有 atexit、也没有
+    Windows 事件日志 → 现象就是「跑着跑着闪退、日志停在半句」。faulthandler 用
+    信号/异常处理器在崩溃瞬间同步写栈, 是唯一能抓到这种死的常规手段。
+    """
+    global _FHD
+    if _FHD is not None or not _LOG_ENABLED:
+        return
+    try:
+        import faulthandler
+        d = APP_DIR / "logs"
+        d.mkdir(parents=True, exist_ok=True)
+        _FHD = open(d / "_faulthandler.log", "a", encoding="utf-8", buffering=1)
+        _FHD.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} "
+                   f"进程启动 pid={os.getpid()} =====\n")
+        faulthandler.enable(file=_FHD, all_threads=True)
+    except Exception:  # noqa: BLE001  取证失败绝不影响被取证的对象
+        _FHD = None
+
+
+def _install_exit_marker() -> None:
+    """atexit 落一行「进程退出」——**日志缺这行 = 进程不是自己退的**。
+
+    这是「闪退」的判据: 正常结束/被中断/SystemExit 都会走到 atexit;
+    被 taskkill、控制台被关、原生崩溃则不会 → 看下一条日志有没有这行就能定性。
+    """
+    global _EXIT_HOOKED
+    if _EXIT_HOOKED:
+        return
+    _EXIT_HOOKED = True
+    try:
+        import atexit
+
+        def _bye() -> None:
+            try:
+                log(f"··· 进程退出 atexit (pid={os.getpid()})", _step=False)
+            except Exception:  # noqa: BLE001
+                pass
+
+        atexit.register(_bye)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def start_watchdog(warn: float = HANG_WARN) -> None:
+    """静默看门狗：连续 warn 秒没有日志 → 把**全线程栈**追加进用例日志。
+
+    只为取证(卡在 native 调用 SendInput/PrintWindow/cv2 时普通日志看不见卡点),
+    **绝不中断用例** —— 长时间静默也可能是合理等待(广告/战斗)。
+    """
+    global _WATCHDOG_STARTED
+    if _WATCHDOG_STARTED or not _LOG_ENABLED:
+        return
+    _WATCHDOG_STARTED = True
+    try:
+        import threading
+    except Exception:  # noqa: BLE001
+        return
+
+    def _loop() -> None:
+        last_report = 0.0
+        while True:
+            time.sleep(5.0)
+            gap = time.time() - _LAST_LOG_TS if _LAST_LOG_TS else 0.0
+            if gap < warn or gap - last_report < warn:
+                continue
+            last_report = gap
+            try:
+                log(f"⚠ 看门狗: 已 {gap:.0f}s 无日志 → 打全线程栈定位卡点(不中断)",
+                    _step=False)
+                if _LOG_FH is not None:
+                    import faulthandler
+                    faulthandler.dump_traceback(file=_LOG_FH, all_threads=True)
+                    _LOG_FH.flush()
+            except Exception:  # noqa: BLE001
+                pass
+
+    try:
+        threading.Thread(target=_loop, daemon=True, name="wb-watchdog").start()
+    except Exception:  # noqa: BLE001
+        _WATCHDOG_STARTED = False
 
 
 # ---------------------------------------------------------------- 结果收集（--json）
@@ -1198,9 +1305,17 @@ def run_case(name: str, title: str, fn, *, plan: str = "", prefix: str = "",
     args = parse_args(argv, extra=extra, extra_kv=extra_kv, default_max=default_max,
                       default_timeout=default_timeout)
     _bot.configure_mouse(args.dry)
+    try:                                # 底层告警(前台守卫等)也落进用例日志
+        _bot.WARN_SINK = lambda m: log(f"⚠ {m}", _step=False)
+    except Exception:  # noqa: BLE001  离线替身没有这个属性也不能挡路
+        pass
     banner(title, plan=plan, dry=args.dry)
     log(f"参数 dry={args.dry} max={args.max} times={args.times} all={args.all} "
         f"type={args.type} no_back={args.no_back} extra={args.extra or '-'}")
+    # 取证三件套(2026-11-02): 「跑着跑着闪退」时至少留下一条能定性的痕迹
+    enable_crash_dump()
+    _install_exit_marker()
+    start_watchdog()
 
     global CURRENT
     res = Result(name, title, args.dry, now())
@@ -1270,6 +1385,15 @@ def _run_locked(name: str, fn, args: Args, *, prefix: str, lock_ttl: float,
                 CURRENT.error = "aborted(failsafe)"
             code = 5
             aborted = True
+        except SystemExit as e:
+            # ⭐ 2026-11-02: SystemExit **不是** Exception → 旧版会让进程悄悄退出,
+            #   日志停在半句话、没有 [fail]、没有留证(实跑两次「闪退」的头号嫌疑)。
+            #   用例体里正常不该有 sys.exit; 真出现了就按失败处理并留证。
+            log(f"[fail] 用例内 SystemExit({e}) → 留证并收尾")
+            sc.shot(f"{name}_exit")
+            if CURRENT is not None:
+                CURRENT.error = f"SystemExit: {e}"
+            code = 1
         except Exception as e:                    # 未预期异常：留证 + 仍走 finally 收尾
             import traceback
             log(f"[fail] 未预期异常 {type(e).__name__}: {e} → 留证并收尾")
@@ -1286,11 +1410,4 @@ def _run_locked(name: str, fn, args: Args, *, prefix: str, lock_ttl: float,
                     # 点击护栏等运行时守卫也会在收尾时抛(2026-10-12) ——
                     # 收尾失败只记日志, 别把用例自身的失败信息顶掉
                     log(f"[warn] 收尾回首页失败: {type(e).__name__}: {e}")
-    return code
-
-    if args.dry and code == 1:      # dry 只是演练：没点成不算失败
-        log("（dry 演练，未点击 → 不计失败）")
-        code = 0
-
-    log(f"结束 code={code}" + ("（dry 演练，未点击）" if args.dry else ""))
     return code

@@ -20,6 +20,7 @@ import msvcrt
 import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from rich.console import Console
@@ -28,6 +29,7 @@ from rich.prompt import Confirm
 
 from wb import registry
 from wb.cfg import SHOTS_DIR
+from wbtui import forensics
 from wbtui import run as runner
 from wbtui import view
 
@@ -140,10 +142,13 @@ def _run_batch(console: Console, entries, *, dry: bool) -> None:
         #   kit.settle() 等画面静下来，这里先给一个固定缓冲，两者互补。
         if n > 1:
             time.sleep(BATCH_GAP)
+        forensics.note(f"[{n}/{total}] 开始 · {e.title} · {e.repo}")
         console.rule(f"[{n}/{total}] {e.title}")
         res, rc, logs, interrupted = runner.run_console(
             console, e.repo, [*argv, "--json"], cwd=REPO,
             log_title=f"[{n}/{total}] {e.title}")
+        forensics.note(f"[{n}/{total}] 结束 · {e.title} · code={res.get('code') if res else rc}"
+                       f" · 中断={interrupted} · 日志 {len(logs)} 行")
         results.append({
             "title": e.title,
             "ok": bool(res and res.get("ok")) and not interrupted,
@@ -186,9 +191,30 @@ def main() -> int:
         _run_batch(console, picked, dry=dry)
 
 
-if __name__ == "__main__":
+def _entry() -> int:
+    """真入口：先装取证（TUI 自己的死因也要留证），再跑菜单。"""
+    forensics.start(REPO / "logs", argv=sys.argv)
+    # 关窗/注销时先掐子进程：否则终端没了、游戏还在被盲点（比闪退本身更危险）
+    forensics.on_console_close = lambda _evt: runner.kill_current()
+    code = 0
     try:
-        raise SystemExit(main())
+        code = main()
     except KeyboardInterrupt:
+        forensics.note("用户 Ctrl+C 退出")
         print("\n已退出。", file=sys.stderr)
-        raise SystemExit(130)
+        code = 130
+    except SystemExit:                 # 内部 sys.exit 不算崩溃，别留窗
+        raise
+    except BaseException:
+        forensics.note("TUI 顶层异常退出:\n" + traceback.format_exc())
+        runner.kill_current()          # 子进程不能变成孤儿继续点游戏
+        forensics.hold_open()          # 双击启动的窗口会秒关 → 留窗等人按键
+        code = 1
+    finally:
+        runner.kill_current()
+    forensics.note(f"=== wbtui 结束 code={code} ===")
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(_entry())

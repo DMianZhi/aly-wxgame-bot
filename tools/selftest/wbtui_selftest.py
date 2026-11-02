@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -29,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from rich.console import Console  # noqa: E402
 
 from wb import registry, selftest_kit as st  # noqa: E402
+from wbtui import forensics  # noqa: E402
 from wbtui import run as wrun  # noqa: E402
 from wbtui import view  # noqa: E402
 
@@ -229,6 +231,68 @@ def case_run_batch(_rp):
     return not probs, ("依序 2/2 + 汇总齐全" if not probs else "; ".join(probs))
 
 
+def case_render_crash_survives(_rp):
+    """⑨ 渲染层炸了只降级，绝不带走 TUI（2026-11-02「终端整个没了」回归）。"""
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
+                                     encoding="utf-8") as f:
+        f.write(FAKE_CASE)
+        path = f.name
+    console = Console(record=True, width=120, force_terminal=False, no_color=True)
+    orig = wrun.view.log_panel
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("模拟 rich 渲染炸了")
+
+    try:
+        wrun.view.log_panel = _boom
+        res, rc, logs, interrupted = wrun.run_console(
+            console, path, [], cwd=REPO, log_limit=5)
+    except BaseException as e:  # noqa: BLE001  这里逃出来就是回归
+        return False, f"渲染异常逃出 run_console 把 TUI 带走了: {e!r}"
+    finally:
+        wrun.view.log_panel = orig
+        Path(path).unlink(missing_ok=True)
+    probs = []
+    if res is None or res.get("ok") is not True:
+        probs.append(f"结果丢了: {res}")
+    if rc != 0:
+        probs.append(f"退出码 {rc} != 0")
+    if len(logs) < 4:
+        probs.append(f"日志没收全: {len(logs)} 行")
+    if interrupted:
+        probs.append("不该被判为中断")
+    return not probs, ("面板炸了仍跑完 + 结果完好" if not probs else "; ".join(probs))
+
+
+def case_tui_forensics(_rp):
+    """⑩ TUI 自证：日志落盘 / 异常全栈 / 留窗能按任意键退出。"""
+    import io
+
+    tmp = Path(tempfile.mkdtemp(prefix="wbtui_fx_"))
+    p = forensics.start(tmp, argv=["selftest"])
+    probs = []
+    if p is None or not p.exists():
+        return False, "没建出 logs/tui_*.log"
+    forensics.note("自检探针 NOTE-42")
+    try:
+        raise ValueError("boom-for-selftest")
+    except ValueError:
+        forensics._record_exception(*sys.exc_info())
+    txt = p.read_text(encoding="utf-8")
+    for want in ("wbtui 启动", "NOTE-42", "boom-for-selftest", "Traceback"):
+        if want not in txt:
+            probs.append(f"日志缺 {want!r}")
+    t0 = time.time()
+    got = forensics.hold_open(5, read_key=lambda: True, out=io.StringIO())
+    dur = time.time() - t0
+    if not got:
+        probs.append("留窗没等到按键")
+    if dur > 3:
+        probs.append(f"留窗卡了 {dur:.1f}s")
+    return not probs, (f"日志 {p.name} / 栈已落盘 / 留窗 {dur:.1f}s 退出"
+                       if not probs else "; ".join(probs))
+
+
 SCENES = [
     ("①用例表覆盖注册表", [], case_cases_table),
     ("②结果面板三态", [], case_result_panel),
@@ -238,6 +302,8 @@ SCENES = [
     ("⑥多选勾选渲染", [], case_multi_select_render),
     ("⑦批量汇总面板三态", [], case_summary_table),
     ("⑧批量顺序执行(dry)", [], case_run_batch),
+    ("⑨渲染层炸了不带走TUI", [], case_render_crash_survives),
+    ("⑩TUI 自证: 日志+全栈+留窗", [], case_tui_forensics),
 ]
 
 if __name__ == "__main__":
