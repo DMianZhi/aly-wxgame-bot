@@ -9,7 +9,7 @@
            奖励: 强化魔方x3 + 金币5000 + 钻石50; 领完箱盖打开、红点消失、「今日可领取次数 0/1」
     弹窗「返回」(ral_back) → 回集结页
     集结页「发弹幕」(ral_wish) → 弹幕面板(ral_danmu_bar)
-    面板第 1 条「发送」(ral_send) → 面板关闭 = 已发出(每日首次 +10 钻石)
+    面板「发送」(ral_send，预置行任一条) → 面板关闭 = 已发出(每日首次 +10 钻石)
     「返回」(ral_back) → 首页
 
 坑 (都实测过):
@@ -17,6 +17,9 @@
       点「寻宝下方第一张卡」(动态视频 banner，无固定字体) = **翻到下一组活动卡** → 金卡才出现。
       (曾经误判为「无反应」: 它不跳页，只是把右边那列活动卡翻页 → 所以不能靠"页面变了"判定。)
       → 金卡已在屏就直接点；否则点第一张卡翻页 + 轮询金卡，最多 3 次；翻页后若已离开首页则中止。
+    * 2026-11-02/03 连续两天失败: 轮播改版后**首卡本身就是十年集结入口**，点它不翻页而是一步
+      进集结页。旧逻辑只等金卡 → 空等 10s → 下一轮「已不在首页 → 中止」判失败（截图其实是集结页）。
+      → 翻页后的轮询改成 poll_entry(): 金卡 / 已进集结页 两种结果都算成功。
     * 入口模板 ral_card 取**整张金卡**(正例 1.000 / 负例 ≤0.384)；几何偏移仅用于定位第一张卡。
     * 「返回」按钮在集结页与召集宝箱弹窗里**同款同位置**，只看模板分不出层级 →
       必须用页面标志判层；弹窗里分数略降(0.894 vs 1.000)，故阈值 0.85。
@@ -56,7 +59,7 @@ HOME, RALLY, CHEST, DANMU, UNKNOWN = "HOME", "RALLY", "CHEST", "DANMU", "?"
 PLAN = """[dry] 计划(全链路):
   首页 → 第一张卡(动态视频banner, 寻宝入口正下方) → 验证未进页 → 「十年集结」金卡 → 集结页
   → 右下宝箱(ral_chest) → 召集宝箱弹窗 → Lv15 宝箱(ral_lv15) → claim_btn 领取
-  → 返回(ral_back) → 集结页 → 发弹幕(ral_wish) → 弹幕面板 → 第 1 条发送(ral_send)
+  → 返回(ral_back) → 集结页 → 发弹幕(ral_wish) → 弹幕面板 → 发送(ral_send，预置行)
   → 返回(ral_back) → 首页
   (已领态: ral_lv15 不命中 → 自动跳过开箱；弹幕面板已开 → 直接发送)
   ⚠ 金卡不在固定位置且不总在屏 —— 靠翻「寻宝下方第一张卡」轮播 + 轮询
@@ -83,16 +86,28 @@ def state(sc: kit.Screen) -> str:
     return UNKNOWN
 
 
-def poll(sc: kit.Screen, name: str, min_score: float = TH, timeout: float = CARD_POLL,
-         interval: float = 0.8):
-    """轮询等模板出现(用于活动卡轮播后等金卡翻上来)。"""
+def poll_entry(sc: kit.Screen, min_score: float = TH, timeout: float = CARD_POLL,
+               interval: float = 0.8) -> tuple[str | None, tuple | None]:
+    """点完「寻宝下方第一张卡」后的双向轮询: 返回 (kind, hit)。
+
+    kind = "card"(金卡翻上来了, hit=命中) / "rally"(已经进集结页) / None(都没有)。
+
+    ⚠ 2026-11-03 实跑失败（11-02 / 11-03 连续两天，同一个坑）: 活动卡轮播改版后
+      **首卡本身就是十年集结入口** —— 点它不翻页，一步直达集结页。
+      旧逻辑只轮询「金卡 ral_card」→ 空等 10s，下一轮进来发现「已不在首页」就中止判失败，
+      而留证截图 `_rally_fail_card1.png` 其实是**完整的集结页**
+      （离线复算: ral_wish 0.995 / ral_back 0.996 / ral_card 0.34）。
+      → 翻页后必须同时认「金卡出现」和「已经到集结页」两种结果。
+    """
     end = kit.time.time() + timeout
     while True:
-        hit = sc.find(name, th=min_score)
+        hit = sc.find("ral_card", th=min_score)
         if hit is not None:
-            return hit
+            return "card", hit
+        if state(sc) == RALLY:
+            return "rally", None
         if kit.time.time() >= end:
-            return None
+            return None, None
         kit.nap(interval)
 
 
@@ -132,12 +147,18 @@ def enter_rally(sc: kit.Screen) -> bool:
             return False
         for attempt in range(1, CARD_TAPS + 1):
             if state(sc) != HOME:
+                if state(sc) == RALLY:      # 上一跳的入场动画刚补完(慢机型兜底)
+                    log("已经停在十年集结页 ✓")
+                    return True
                 log("翻页前已不在首页 → 中止，不盲点")
                 sc.shot("fail_card1")
                 return False
             sc.click_at(p1[0], p1[1], f"寻宝下方第一张卡(翻活动卡轮播 {attempt}/{CARD_TAPS})")
-            card = poll(sc, "ral_card", TH)
-            if card is not None:
+            kind, card = poll_entry(sc)
+            if kind == "rally":
+                log("点第一张卡直接进了十年集结页 ✓ (轮播改版: 首卡即集结入口，不翻页)")
+                return True
+            if kind == "card":
                 log(f"轮播已翻到「十年集结」金卡 {card[:2]} score={card[2]:.3f}")
                 break
         if card is None:
@@ -226,7 +247,9 @@ def do_danmu(sc: kit.Screen) -> bool:
         log("弹幕面板里找不到「发送」(ral_send)")
         sc.shot("fail_send")
         return False
-    sc.click(sd, "发送(第 1 条)")
+    # 面板里 6 个预置行按钮美术与字全同，find() 只返回分数最高的那个——
+    # 实测可能落在第 1~3 行（发哪条预置弹幕都等价，每日首次 +10 钻石），故不写死「第 1 条」。
+    sc.click(sd, "发送(预置弹幕)")
     st = wait_state(sc, RALLY)
     log(f"发送后 → {st}")
     if st == RALLY:
