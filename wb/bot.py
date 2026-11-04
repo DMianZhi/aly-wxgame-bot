@@ -727,7 +727,8 @@ def _template_variants(name: str):
     from .cfg import TEMPLATE_PATH
 
     out, missing = [], False
-    for suffix in ("", "_v2", "_v3", "_v4"):
+    # ⚠ 2026-11-04 加 _v5: 「试玩已结束」橙底皮肤（tools/crop/crop_adtryplay.py）。
+    for suffix in ("", "_v2", "_v3", "_v4", "_v5"):
         p = TEMPLATE_PATH(name + suffix)
         t = cv2.imread(str(p)) if p.is_file() else None
         if t is not None:

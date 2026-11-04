@@ -43,6 +43,7 @@ from wb.cfg import SHOTS_DIR  # noqa: E402
 
 ENDCARD = "_rec_ad_endcard.png"          # 实测到账帧（2026-10-13 失效皮肤）
 ZHONGAN = "_ad_zhongan_endcard.png"      # 实测到账帧（2026-10-26 众安皮肤，字重更粗）
+TRYPLAY = "_ad_tryplay_end.png"          # 实测到账帧（2026-11-04「试玩已结束」橙底皮肤）
 GONE = "_run/_ad_gone.png"               # 广告已关（负样本）
 STATE = "_run/_ad_state.png"             # 到账帧（旧皮肤）
 S11 = "_run/_adstart_11.png"             # 到账帧（旧皮肤）
@@ -50,6 +51,10 @@ PLAY0 = "_run/_adstart_0.png"            # 播放中（关闭带倒计时 → �
 PLAY5 = "_run/_adstart_5.png"            # 播放中
 PLAY10 = "_run/_adstart_10.png"          # 播放中（白屏闪帧）
 
+# 「到账帧」集合（**只收走字形路径的皮肤**）—— 闸门余量审计用。
+#   ⛔ _ad_tryplay_end.png 不进来: 它是**颜色路径**皮肤（字形在播放帧上 0.863 会调穿
+#   闸门，所以特意不裁它的「关闭」字形）→ 放进来只会把 ad_close 的「到账最低」砸到 0.705。
+#   它的生产路径由 ⑤ 和 ad_close_selftest ①c/⑭ 覆盖。
 ENDCARDS = [ENDCARD, ZHONGAN, STATE, S11]
 PLAYS = [PLAY0, PLAY5, PLAY10]
 
@@ -136,11 +141,31 @@ def case_zhongan(rp):
     return good, f"ad_flow={ok} 点击={clicks}"
 
 
+def case_tryplay(rp):
+    """⑤ 2026-11-04 新皮肤「试玩已结束」: 也能点掉广告。
+
+    当日病根: 橙底皮肤的 ad_close 颜色变体只有 0.556、文字变体 0.720，ad_rewarded
+    0.41 / 0.713 —— 整套广告判据全灭 → ad_flow 只能空等到 timeout，收尾也没有返回键。
+    修复: 新裁 ad_close_v5（颜色，播放帧仅 0.40~0.45）+ ad_rewarded_txt_v3（字形，
+    播放帧 0.73）+ 与皮肤无关的 35s 固定位兜底。「关闭」字形变体特意不裁 —— 与
+    播放中那串「🔊|关闭」同构，播放帧 0.863 会调穿闸门。
+    """
+    ok = kit.ad_flow(kit.Screen(st.RECT, dry=False), page="ad_rewarded",
+                     timeout=12.0, interval=2.0)
+    clicks = rp.real_clicks
+    good = (len(clicks) == 1 and 690 <= clicks[0][0] <= 810
+            and 100 <= clicks[0][1] <= 165)
+    if not good:
+        print(f"[!!] 新皮肤点击异常: {clicks} (期望恰好 1 次且落在右上「关闭」)")
+    return good, f"ad_flow={ok} 点击={clicks}"
+
+
 SCENES = [
     ("到账帧走文字路径点掉广告", [ENDCARD, GONE], case_endcard),
     ("播放帧零点击(文字闸门)", [PLAY0], case_playing),
     ("TEXT_MATCH 闸门余量审计", ENDCARDS + PLAYS, case_margin),
     ("众安皮肤到账帧走文字变体点掉广告", [ZHONGAN, GONE], case_zhongan),
+    ("「试玩已结束」新皮肤(橙底)到账帧 → 点关闭", [TRYPLAY, GONE], case_tryplay),
 ]
 
 if __name__ == "__main__":

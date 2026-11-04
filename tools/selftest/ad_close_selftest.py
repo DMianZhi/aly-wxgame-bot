@@ -58,6 +58,7 @@ HOME = "_csstest_pill_ok_home.png"     # 首页（非广告）
 AD_CLAIM = "_adclaim_get.png"          # 「恭喜获得」结算页（广告页关掉之后的下一层）
 AD_GIVEUP_F = "_diag_explore_stuck.png"  # 广告页 + 「暂未获得奖励」确认框（2026-10-15 真帧）
 GRP_RANK = "_grp_rank_page.png"       # 「无尽限时小组赛」结算排行页（2026-10-28 三连挂现场）
+AD_TRYPLAY = "_ad_tryplay_end.png"    # 2026-11-04 新皮肤「试玩已结束/前往继续体验」橙底页
 FLOAT_Y = 260                          # 顶部广告浮层下界（真实浮层在基准 y≈100~170）
 
 
@@ -192,10 +193,61 @@ def scene_goto_home_group_rank(rp):
     return good, f"goto_home={ok} 点击={len(rp.events)}（期望 True 且先点「领取奖励」）"
 
 
+def scene_close_tryplay(rp):
+    """①c 「试玩已结束」新皮肤 → 也能点「关闭」（2026-11-04 换皮回归）。
+
+    当日病根: 这套橙底皮肤的 ad_close 颜色变体只有 0.556、文字变体 0.720，
+    ad_rewarded 同理（0.41 / 0.713）→ 整套广告判据全灭 → close_ad_page 拿不到出口
+    → 广告页永远关不掉（而它既不是首页也没游戏返回键）。
+    现由 ad_close_v5（颜色）+ ad_rewarded_txt_v3（字形）覆盖；另加与皮肤无关的 35s
+    固定位盲点兜底（⑭）。「关闭」的字形变体特意**不裁**: 与播放中那串「🔊|关闭」
+    字形同构，播放帧 0.863 ≥ 0.86 闸门 → 会「没看完就关」白丢奖励。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    got = kit.close_ad_page(sc, settle=0.0)
+    lay, note = _all_in_float(rp)
+    ok = got and len(rp.events) == 1 and lay
+    return ok, f"close_ad_page={got} 事件={rp.events} {note}（新皮肤）"
+
+
+def scene_blind_pos(rp):
+    """⑭ 35s 兜底「固定位」必须落在「关闭」药丸内（各皮肤）。
+
+    模板全失配时只能盲点 kit.ad_close_pos()。盲点位置错了 = 要么关不掉广告、
+    要么点到广告正文。这里拿各皮肤的实测帧验:
+      A) 常量口径: AD_FALLBACK_AT == 35（用户口径广告 ≤35s）
+      B) 对每个帧: ad_close 模板的命中框（≈药丸）里是否包含固定位
+    另外验旧写法(w-55,125)不会被退回（距离右边缘太近的皮肤会点到边框外）。
+    """
+    import cv2  # noqa: PLC0415
+    from wb.bot import match_adaptive  # noqa: PLC0415
+    from wb.cfg import SHOTS_DIR, TEMPLATES_DIR  # noqa: PLC0415
+    bad = []
+    if abs(kit.AD_FALLBACK_AT - 35.0) > 1e-6:
+        bad.append(f"AD_FALLBACK_AT={kit.AD_FALLBACK_AT}(期望 35)")
+    tpl = cv2.imread(str(TEMPLATES_DIR / "ad_close.png"))
+    for f in (AD_TRYPLAY, AD_DONE, AD_DONE2):
+        img = cv2.imread(str(SHOTS_DIR / f))
+        if img is None:
+            continue
+        h, w = img.shape[:2]
+        fx, fy = kit.ad_close_pos(w)
+        got = match_adaptive(img, tpl, 0.0)
+        if got is None:
+            continue
+        cx, cy, _ = got
+        half_w, half_h = tpl.shape[1] / 2, tpl.shape[0] / 2
+        inside = (abs(fx - cx) <= half_w and abs(fy - cy) <= half_h)
+        if not inside:
+            bad.append(f"{f}: 固定位({fx},{fy}) 不在药丸命中框中心({cx},{cy})±({half_w:.0f},{half_h:.0f})")
+    return (not bad), f"AD_FALLBACK_AT={kit.AD_FALLBACK_AT} 授权位校验={bad or '全部落在药丸内'}"
+
+
 if __name__ == "__main__":
     st.run_one("广告页兜底关闭 + 收尾自愈自检", [
         ("① 播完页 → 点「关闭」(今日皮肤)", [AD_DONE], scene_close_done),
         ("①b 播完页 → 点「关闭」(旧皮肤)", [AD_DONE2], scene_close_done2),
+        ("①c 「试玩已结束」新皮肤 → 点「关闭」", [AD_TRYPLAY], scene_close_tryplay),
         ("② 播放中页 → 也能关且只点浮层", [AD_PLAY], scene_close_playing),
         ("③ 首页帧 → 零点击", [HOME], scene_home_noop),
         ("④ goto_home 遇广告页 → 自愈回首页", [AD_DONE, HOME], scene_goto_home_recovers),
@@ -211,4 +263,5 @@ if __name__ == "__main__":
          [GRP_RANK, HOME], scene_goto_home_group_rank),
         ("⑬ 小组赛结算页 → 领取奖励 → 「恭喜获得」→ 领取 → 首页",
          [GRP_RANK, AD_CLAIM, HOME], scene_goto_home_group_rank),
+        ("⑭ 35s 兜底固定位落在「关闭」药丸内", [HOME], scene_blind_pos),
     ])

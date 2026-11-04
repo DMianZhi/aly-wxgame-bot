@@ -144,6 +144,8 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
     t0 = kit.time.time()
     ad_seen = False
     chest = None
+    blind = 0           # 固定位盲点「关闭」的次数（模板全失配时，35s 后开始）
+    last_blind = -999.0
     while kit.time.time() - t0 < FLOW_TIMEOUT:
         st = sc.look("jump_no", "claim_btn", "ad_rewarded", "ad_close", "treasure_help")
         jno, cbtn, adr, adc = st["jump_no"], st["claim_btn"], st["ad_rewarded"], st["ad_close"]
@@ -185,9 +187,18 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
             kit.nap(1.1)
             continue
         if not page and adc is None and adr is None:
-            # 页面被全屏广告/弹层盖住 —— 千万别在这里点屏幕:
-            # 实测广告播放中 ad_close 可能检不到，盲点会点到广告内容。
-            if kit.time.time() - t0 > 60 and not ad_seen:
+            # 页面被全屏广告/弹层盖住 —— 广告**播放中**千万别在这里点屏幕
+            # （实测广告播放中 ad_close 可能检不到，盲点会点到广告内容）。
+            # ⭐ 2026-11-04 用户口径: 广告最长 35s → 过 35s 必已结束，此时模板全失配
+            #   （新皮肤「试玩已结束」橙底）就按固定位盲点关闭，不再一路等到 FLOW_TIMEOUT。
+            el = kit.time.time() - t0
+            if (el >= kit.AD_FALLBACK_AT and blind < kit.AD_BLIND_TRIES
+                    and el - last_blind >= 6):
+                log(f"  广告层模板全失配且已过 {kit.AD_FALLBACK_AT:.0f}s → 固定位盲点关闭")
+                sc.click_at(*kit.ad_close_pos(sc.w), "广告关闭(固定位兜底)")
+                blind += 1
+                last_blind = el
+            elif el > 60 and not ad_seen:
                 log("[warn] 广告已 >60s 仍未出现「已获得奖励」，继续等")
             kit.nap(1.1)
             continue

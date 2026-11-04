@@ -29,9 +29,11 @@ from wb.kit import log  # noqa: E402
 
 TH = 0.90               # 本用例整页阈值高于默认 0.86
 CLAIM_TH = 0.93         # exp_claim 需高阈值(与「免费领取」区分)
-REWARD_TIMEOUT = 120    # 点领取后等广告+恭喜的最长时间(广告约 40s)
-AD_FALLBACK_AT = 40     # 只看到「广告关闭」、没看到「已获得奖励」时的兜底时长(秒)
+REWARD_TIMEOUT = 120    # 点领取后等广告+恭喜的最长时间(广告 ≤35s，留余量)
+# 兜底时长 = 广告最长时长(用户口径 ≤35s，见 kit.AD_FALLBACK_AT)；到点不管识别结果如何都关
+AD_FALLBACK_AT = kit.AD_FALLBACK_AT
 CLOSE_RETRY_GAP = 6     # 点「广告关闭」的重试间隔(点击可能被游戏丢掉)
+AD_BLIND_TRIES = kit.AD_BLIND_TRIES   # 「关闭」模板一个都认不出时的固定位盲点次数上限
 
 PLAN = """[dry] 计划:
   首页 --(star_explore 星际探索)--> 面板(exp_close)
@@ -57,6 +59,7 @@ def handle_reward(sc: kit.Screen, idx: int) -> bool:
     """等广告/恭喜弹窗并完成领取。"""
     t0 = kit.time.time()
     last_close = -999.0
+    blind = 0
     while kit.time.time() - t0 < REWARD_TIMEOUT:
         el = kit.time.time() - t0
         jno, adr, adc, cbtn = sc.look("jump_no", "ad_rewarded", "ad_close", "claim_btn").values()
@@ -76,6 +79,14 @@ def handle_reward(sc: kit.Screen, idx: int) -> bool:
             if el - last_close >= CLOSE_RETRY_GAP:
                 sc.click(adc, "广告关闭" + ("" if adr is not None else "(兜底)"))
                 last_close = el
+        elif adc is None and el >= AD_FALLBACK_AT and blind < AD_BLIND_TRIES \
+                and el - last_close >= CLOSE_RETRY_GAP:
+            # ⭐ 2026-11-04 新皮肤（「试玩已结束」橙底）: 旧 ad_close 变体全部失配时
+            #   连「关闭」都拿不到 → 只能按固定位盲点（广告 ≤35s，到点必已结束）。
+            log(f"  「关闭」模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点关闭")
+            sc.click_at(*kit.ad_close_pos(sc.w), "广告关闭(固定位兜底)")
+            blind += 1
+            last_close = el
         kit.nap(0.8)
 
     log(f"第{idx}轮 等待奖励超时")

@@ -57,7 +57,13 @@ CASES = [
             "同样死路) → 两步漏掉后收尾「找不到返回键，停手」→ **后面 2~5 号用例全报「找不到"
             "商城入口/不在首页」(一个广告连坐一整轮)**。现整段交给 kit.ad_flow(跳卡/关广告/领取"
             "三态 + 「仅凭关闭」的 35s 兜底); ③「今日次数已用完」不再算未达成(code=0, one_round "
-            "区分 exhausted/fail); ④ run 收尾先 close_ad_page 再 close_popup"),
+            "区分 exhausted/fail); ④ run 收尾先 close_ad_page 再 close_popup; "
+            "⭐ 2026-11-04 广告口径统一为「最长 35s」: kit.AD_FALLBACK_AT 40→35, 且新增"
+            "与皮肤无关的最终兜底 —— 模板全失配时到 35s 按 kit.ad_close_pos() 固定位盲点"
+            "「关闭」(最多 3 次/6s 一次; free_explore / free_treasure / sweep_stage 同步); "
+            "当日新皮肤「试玩已结束」橙底页 ad_close 0.556 / ad_rewarded 0.41 全灭 → 新裁"
+            "ad_close_v5(颜色, 播放帧仅 0.40~0.45) + ad_rewarded_txt_v3(字形 0.994); "
+            "⚠ 「关闭」的字形变体特意不裁: 与播放中「🔊|关闭」字形同构, 播放帧 0.863 会调穿闸门"),
     _e("free_sweep", "免费扫荡卡", DAILY, quota="5/日", flags="--dry --max=N", kit=True,
        note="卡4 的免费按钮无模板 → 由卡图标中心下移 128px 算出；只吃第 4 个免费位; "
             "2026-10-11 实测: 次数用尽时 card4 卡片**仍在**(倒计时态)、只有免费钮消失, "

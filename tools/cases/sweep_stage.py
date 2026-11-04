@@ -234,11 +234,17 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
     """等广告看完（ad_rewarded 出现）再关。遇跳过卡弹窗选「不使用」不消耗道具。
 
     广告是微信**原生浮层**（按固定像素渲染，不随游戏画布缩放），且不同广告商会换皮
-    → 模板走变体匹配（ad_close / _v2 / _v3…，任一变体命中即可）。若所有变体都
-    命中不了（又换皮，实测 2026-10-11 千问广告就是黑底→深蓝底换皮），
-    「关闭」按钮仍在**右上角固定像素位** → 兑底盲点该位置并复查是否已回到游戏。
+    → 模板走变体匹配（ad_close / _v2 / _v3 / _v4 / _v5…，任一变体命中即可）。若所有变体都
+    命中不了（又换皮，实测 2026-10-11 千问广告就是黑底→深蓝底换皮；2026-11-04
+    又出一种「试玩已结束」橙底皮肤），「关闭」按钮仍在**右上角固定像素位**
+    → 兑底盲点该位置（kit.ad_close_pos）并复查是否已回到游戏。
+
+    ⚠ 2026-11-04: 原来只有「超时(100s)才盲点」，且能不能关完全取决于 ad_rewarded
+      （新皮肤压根不显示它）→ 现在用户口径的 **35s 上限**直接生效: 过 35s 就盲点关闭。
     """
-    end = kit.time.time() + timeout
+    t0 = kit.time.time()
+    end = t0 + timeout
+    blind = 0
     while kit.time.time() < end:
         hit = sc.find("jump_no", AD_TH)
         if hit is not None:
@@ -250,17 +256,32 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
             if close is not None:
                 sc.click(close, "关闭广告")
             else:
-                sc.click_at(sc.w - 55, 125, "关闭广告(右上固定位兑底)")
+                sc.click_at(*kit.ad_close_pos(sc.w), "关闭广告(右上固定位兑底)")
             kit.nap(0.8)
             if sc.find("ad_rewarded", AD_TH) is None:
                 return True
+        elif kit.time.time() - t0 >= kit.AD_FALLBACK_AT:
+            # 广告最长 35s（用户口径）: 到点还没等到「已获得奖励」→ 不等了，按固定位关。
+            #   新皮肤（「试玩已结束」橙底）压根不显示该标记，旧逻辑要空等到 100s。
+            if blind == 0:
+                log(f"  广告已过 {kit.AD_FALLBACK_AT:.0f}s 仍无「已获得奖励」→ 固定位关广告(兑底)")
+            sc.click_at(*kit.ad_close_pos(sc.w), "广告35s兑底→右上关闭")
+            blind += 1
+            kit.nap(0.9)
+            if (panel_here(sc)
+                    or sc.find("sweep_done", DONE_TH) is not None):
+                log("兑底关闭广告成功（已回到游戏）")
+                return True
+            if blind >= kit.AD_BLIND_TRIES:   # 点三次都没回去 → 不再盲点，交给后续判层报错
+                return False
+            continue
         if sc.dry:
             return False
         kit.nap(1.1)
     log("广告等待超时")
     # 超时兑底：所有变体都没命中（广告又换皮）时，盲点右上角关闭位，复查是否已回到游戏
     for _ in range(2):
-        sc.click_at(sc.w - 55, 125, "广告超时兑底→右上关闭")
+        sc.click_at(*kit.ad_close_pos(sc.w), "广告超时兑底→右上关闭")
         kit.nap(0.8)
         if (panel_here(sc)
                 or sc.find("sweep_done", DONE_TH) is not None):

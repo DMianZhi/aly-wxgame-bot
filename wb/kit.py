@@ -977,9 +977,30 @@ AD_CLOSE = "ad_close"
 #   实测 13 次全无效、卡死 83.8s（星际探索 free_explore 现场）。「继续」= 接着看视频，不点。
 AD_GIVEUP = "ad_giveup"
 CLAIM = "claim_btn"
-# 「已获得奖励」不出现时的兜底时刻：用户口径广告 ≤35s，超过它就说明这皮肤压根
-# 不显示该标记（只能靠「关闭」），再等下去只是白等。
-AD_FALLBACK_AT = 40.0
+# 广告**最长时长**（用户口径 2026-11-04 再次确认: ≤35s）。
+#   * 超过它还没等到「已获得奖励」→ 说明这皮肤压根不显示该标记，只凭「关闭」关；
+#   * 连「关闭」模板都认不出来（又换皮）→ 按固定位盲点（见 AD_CLOSE_FIXED），
+#     绝不把「再等等」变成「白等到 timeout」。
+AD_FALLBACK_AT = 35.0
+AD_CLOSE_FIXED = (60, 131)   # 距**右边缘** 60px、距**顶部** 131px（见 ad_close_pos）
+AD_BLIND_TRIES = 3           # 固定位盲点最多几次（点击可能被游戏/浮层丢掉）
+AD_BLIND_GAP = 3.0           # 两次盲点之间的最小间隔(秒)
+
+
+def ad_close_pos(w: int) -> tuple[int, int]:
+    """广告「关闭」按钮的**固定像素位**（原生浮层不随游戏画布缩放）。
+
+    实测各皮肤药丸中心（距右边缘):
+        824x1507「试玩已结束」新皮肤 (772,134) → w-52
+        828x1509 同上（用户截图）  (762,133) → w-66
+        834x1507 旧皮肤            (786,128) → w-48
+        815x1507 旧皮肤            (762,129) → w-53
+    → 药丸宽 ~95px、中心在 w-48~w-66 之间抖（浮层按视口定位，与窗口宽度非线性）；
+      取 **w-60** 对上述四种都落在药丸内，所以模板全失配时就点这里。
+    老代码写死 w-55/125 也是同理，收进函数免得各用例各写一套。
+    """
+    return max(1, w - AD_CLOSE_FIXED[0]), AD_CLOSE_FIXED[1]
+
 # 广告层消失后, 再等这么久都回不来业务页 → 提前收手(见 ad_flow docstring)
 GONE_GRACE = 20.0
 # ⚠ 2026-10-26 8.0 → 20.0: 一次 look 要跑 6 个模板 × 4~5 个缩放候选（实测每拍 **4~5s**），
@@ -1057,11 +1078,21 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
         仍在播放的广告判成「已消失」（免费扫荡卡当天因此 code=1），详见 GONE_GRACE 定义处。
         同时：计时只看**可操作**标志（跳过卡/领取/关闭/放弃），「已获得奖励」单独在场
         （关闭键被遮住）不再无限刷新计时 —— 否则卡住页面又变回「白等到 timeout」。
+    ⭐ 2026-11-04 补「固定位兜底」: 「试玩已结束/前往继续体验」橙底皮肤上
+      ad_close 的 4 个颜色变体只有 0.556、文字变体 0.720，「已获得奖励」同样认不出
+      → 5 个标志全 None → 旧逻辑只能空等到 timeout，收尾也没有返回键可用
+      （新裁 ad_close_v5 / ad_rewarded_txt_v3 已让这一皮肤可识别，
+      这里再加一道与皮肤无关的保险）: 广告层**一个标志都认不出**、业务页也不在，
+      且已等满 AD_FALLBACK_AT(35s) → 按「关闭」固定位盲点，最多 AD_BLIND_TRIES 次。
+      安全闸: 「已获得奖励」在场时不盲点（模拟城市那种关闭键被盖住的情况，
+      盲点会落到广告正文上）。
     """
     t0 = now()
     claimed = False
     seen_ad = False
     last_ad = t0          # ⚠ 初始化为当前时刻: 否则"刚进来还没广告"会被算成已消失
+    blind_left = AD_BLIND_TRIES
+    last_blind = -999.0
     while now() - t0 < timeout:
         st = sc.look(AD_GIVEUP, AD_SKIP, claim, AD_REWARDED, AD_CLOSE, page)
         log(f"t={now() - t0:5.1f} jump_no={st[AD_SKIP] is not None} "
@@ -1102,6 +1133,16 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
         elif st[AD_CLOSE] is not None and now() - t0 >= AD_FALLBACK_AT:
             log(f"  「已获得奖励」始终未出现(皮肤差异) → 仅凭「关闭」关广告(t={now() - t0:.0f}s)")
             sc.click(st[AD_CLOSE], "广告关闭(兜底)")
+            time.sleep(1.1)
+        elif (st[AD_REWARDED] is None and st[AD_CLOSE] is None and st[page] is None
+              and blind_left > 0 and now() - t0 >= AD_FALLBACK_AT
+              and now() - last_blind >= AD_BLIND_GAP):
+            # 广告层**一个标志都认不出**（又换皮）+ 业务页不在 → 只能按固定位盲点
+            log(f"  广告层模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点「关闭」"
+                f"(剩 {blind_left} 次) @{ad_close_pos(sc.w)}")
+            sc.click_at(*ad_close_pos(sc.w), "广告关闭(固定位兜底)")
+            blind_left -= 1
+            last_blind = now()
             time.sleep(1.1)
         elif claimed and st[AD_CLOSE] is None:
             return "page"
