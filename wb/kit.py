@@ -970,7 +970,7 @@ def settle(sc: Screen, *, timeout: float = SETTLE_TIMEOUT, min_wait: float = SET
 # ---------------------------------------------------------------- 通用弹窗流程
 
 AD_SKIP = "jump_no"          # 跳过卡弹窗 → 选「不使用」
-AD_REWARDED = "ad_rewarded"  # 奖励到账（≥0.93 才可点关闭）
+AD_REWARDED = "ad_rewarded"  # 奖励到账（≥ rewarded_min 才算确认播完；默认只信 look 闸门）
 AD_CLOSE = "ad_close"
 # 「暂未获得奖励 / 是否继续观看视频」确认框的「放弃」键（2026-10-15）
 #   广告没满就点了「关闭」→ 微信弹这个**模态框**盖住广告页；不点它、只反复点右上「关闭」
@@ -1000,6 +1000,157 @@ def ad_close_pos(w: int) -> tuple[int, int]:
     老代码写死 w-55/125 也是同理，收进函数免得各用例各写一套。
     """
     return max(1, w - AD_CLOSE_FIXED[0]), AD_CLOSE_FIXED[1]
+
+
+# 「已获得奖励」的**高置信**阈值（想要「确认播完」才动手的调用方用它）。
+#   注意它不是默认值: 实测有的到账帧只有 0.885（_ad_zhongan_endcard.png）—— 拿 0.93
+#   当默认闸门会把**真的到账**判成「还没播完」，白等到 35s 才关。
+#   反过来 0.93 也拦不住「字幕蹭分」（欧派皮肤 0.9159 一直挂着），所以低分只是**不确认**，
+#   靠 AD_FALLBACK_AT 的时间兜底收尾。
+AD_REWARDED_MIN = 0.93
+
+
+class AdWatch:
+    """广告层判层的**唯一事实源**（2026-11-04 从四处抄写里抽出来）。
+
+    调用方保留自己的循环、自己的 look() 名单、自己的业务分支，只把「这一拍该点哪」
+    交给本类；`step()` 自己执行点击并返回处置名，调用方据此决定后续业务动作。
+
+    为什么这么切: 三个自写链路（free_explore / free_treasure / sweep_stage）的控制流
+      必须留在本地 —— 它们要在**同一次** look() 里连带读业务标志（面板/金宝箱/恭喜弹窗），
+      而一次 look 实测 4~5s，拆成两次探针会让等广告的时间翻倍。但**策略**没有任何理由抄三份:
+      2026-11-04 改「35s + 固定位兜底」时改了四处，其中一处（free_treasure 的 ">60s 只告警"）
+      差点漏掉；更早的病根是三个副本都**没有**「暂未获得奖励」确认框分支（只有 kit 有）
+      → 一旦那种模态框弹出，副本只会看到「啥都没有」然后傻等到 timeout 判整轮失败。
+
+    策略（按优先级，均与皮肤无关）:
+        1. 「暂未获得奖励」确认框 → 点「放弃」（模态框盖住一切，不点它点什么都没用）
+        2. 跳过卡弹窗 → 点「不使用」（保道具）
+        3. 「恭喜获得」领取键 → 点「领取」（claim_first=False 时先关广告，见下）
+        4. 「已获得奖励」命中且分数 ≥ rewarded_min 时「关闭」在 → 点「关闭」
+           （默认 rewarded_min=0 = 只信 look() 的 0.86 闸门；实测到账帧有低到 0.885 的）
+        5. 只有「关闭」且已等满 AD_FALLBACK_AT(35s) → 点「关闭」（这皮肤不显示该标记）
+        6. 一个标志都认不出（又换皮）、业务页也不在、已满 35s → 按固定位盲点「关闭」
+           最多 AD_BLIND_TRIES 次、间隔 ≥ AD_BLIND_GAP。安全闸: 「已获得奖励」或
+           「领取」在场时**绝不盲点** —— 盲点落点 (w-60,131) 正好是弹窗右上角的 X
+           （模拟城市那种关闭键被盖住的皮肤，盲点会把待领的奖励刷掉）。
+
+    claim_first: free_treasure 是 claim_first=False（「恭喜获得」与「关闭」同时在场时先关广告，
+      那是它 2026-10-11 实跑验证过的顺序）；其余链路用默认 True。
+    """
+
+    def __init__(self, *, claim: str = CLAIM, rewarded_min: float = 0.0,
+                 claim_first: bool = True, settle: float = 1.0) -> None:
+        self.claim = claim
+        # 0 = 只信 look() 的闸门（ad_flow 历来的行为: 见到「已获得奖励」+「关闭」就点关）。
+        #   要更保守就传 AD_REWARDED_MIN(0.93) —— 分数不够时等到 AD_FALLBACK_AT 再关。
+        self.rewarded_min = rewarded_min
+        self.claim_first = claim_first
+        self.settle = settle            # 「放弃」后等模态框消失
+        self.t0 = now()
+        self.blind_left = AD_BLIND_TRIES
+        self.seen_ad = False            # 本次流程里是否**见过**广告层（早退判据用）
+        self.last_action = self.t0      # 最后一次可操作标志出现的时刻（早退计时用）
+
+    # ---- 给调用方用的探针 ----------------------------------------
+    def flags(self) -> tuple[str, ...]:
+        """这一层要 look 的模板名 —— 调用方再自己加业务标志。"""
+        return (AD_GIVEUP, AD_SKIP, self.claim, AD_REWARDED, AD_CLOSE)
+
+    @property
+    def elapsed(self) -> float:
+        return now() - self.t0
+
+    @property
+    def blind_exhausted(self) -> bool:
+        return self.blind_left <= 0
+
+    # ---- 判层 ----------------------------------------------------
+    def step(self, sc: Screen, st: dict, *, page_here: bool = False) -> str:
+        """看广告层这一拍该干什么；会**自己点击**。返回处置名。
+
+        'giveup' | 'skip' | 'claim' | 'close' | 'close_force' | 'blind' | 'idle'
+        """
+        g, s = st.get(AD_GIVEUP), st.get(AD_SKIP)
+        c, r, x = st.get(self.claim), st.get(AD_REWARDED), st.get(AD_CLOSE)
+        if any(v is not None for v in (g, s, c, r, x)):
+            self.seen_ad = True
+        if any(v is not None for v in (g, s, c, x)):        # 「已获得奖励」不算可操作
+            self.last_action = now()
+        el = self.elapsed
+        done_rewarded = r is not None and r[2] >= self.rewarded_min
+
+        if g is not None:
+            sc.click(g, "放弃(未获得奖励确认)")
+            time.sleep(self.settle)
+            return "giveup"
+        if s is not None:
+            sc.click(s, "不使用(跳过卡)")
+            return "skip"
+
+        # 领取 / 关闭 的先后: 两者同时在场 = 广告其实已经结束（原生浮层只是还没收），
+        #   默认先点「领取」（ad_flow 跑了两个月的顺序）；free_treasure 反过来。
+        if self.claim_first:
+            if c is not None:
+                sc.click(c, "领取")
+                time.sleep(1.4)
+                return "claim"
+            if done_rewarded and x is not None:
+                sc.click(x, "广告关闭")
+                time.sleep(1.1)
+                return "close"
+            if x is not None and el >= AD_FALLBACK_AT:
+                log(f"  「已获得奖励」始终未出现(皮肤差异) → 仅凭「关闭」关广告(t={el:.0f}s)")
+                sc.click(x, "广告关闭(兜底)")
+                time.sleep(1.1)
+                return "close_force"
+        else:
+            if c is not None:
+                if x is not None:
+                    sc.click(x, "广告关闭")
+                    time.sleep(0.8)
+                    return "close"
+                sc.click(c, "领取")
+                time.sleep(0.8)
+                return "claim"
+            if done_rewarded and x is not None:
+                sc.click(x, "广告关闭")
+                time.sleep(1.1)
+                return "close"
+            if x is not None and el >= AD_FALLBACK_AT:
+                log(f"  「已获得奖励」分数长期不足 → 仅凭「关闭」关广告(t={el:.0f}s)")
+                sc.click(x, "广告关闭(兜底)")
+                time.sleep(1.1)
+                return "close_force"
+
+        if (r is None and x is None and c is None and not page_here
+                and self.blind_left > 0 and el >= AD_FALLBACK_AT
+                and now() - self.last_action >= AD_BLIND_GAP):
+            log(f"  广告层模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点「关闭」"
+                f"(剩 {self.blind_left} 次) @{ad_close_pos(sc.w)}")
+            sc.click_at(*ad_close_pos(sc.w), "广告关闭(固定位兜底)")
+            self.blind_left -= 1
+            self.last_action = now()
+            time.sleep(1.1)
+            return "blind"
+        return "idle"
+
+    def gone(self, *, page_here: bool, grace: float | None = None) -> str | None:
+        """广告层已消失的早退判定: 'page'（业务页在）/ 'gone'（都没回）/ None（继续等）。
+
+        grace 缺省取 GONE_GRACE —— 这里不能直接写成默认参数: GONE_GRACE 在本类**后面**
+        才定义（它挨着自己那段实测注释），写死会 NameError。
+        """
+        if grace is None:
+            grace = GONE_GRACE
+        if not self.seen_ad or now() - self.last_action < grace:
+            return None
+        if page_here:
+            log(f"广告层已消失 {grace:.0f}s、业务页已在 → 结束")
+            return "page"
+        log(f"广告层已消失 {grace:.0f}s 且业务页未回 → 提前收手")
+        return "gone"
+
 
 # 广告层消失后, 再等这么久都回不来业务页 → 提前收手(见 ad_flow docstring)
 GONE_GRACE = 20.0
@@ -1088,72 +1239,30 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
       盲点会落到广告正文上）。
     """
     t0 = now()
+    w = AdWatch(claim=claim, settle=0.8)
     claimed = False
-    seen_ad = False
-    last_ad = t0          # ⚠ 初始化为当前时刻: 否则"刚进来还没广告"会被算成已消失
-    blind_left = AD_BLIND_TRIES
-    last_blind = -999.0
     while now() - t0 < timeout:
         st = sc.look(AD_GIVEUP, AD_SKIP, claim, AD_REWARDED, AD_CLOSE, page)
         log(f"t={now() - t0:5.1f} jump_no={st[AD_SKIP] is not None} "
             f"claim={st[claim] is not None} ad_reward={st[AD_REWARDED] is not None} "
             f"ad_close={st[AD_CLOSE] is not None} giveup={st[AD_GIVEUP] is not None} "
             f"{page}={st[page] is not None}")
-        ad_visible = any(st[k] is not None
-                         for k in (AD_SKIP, claim, AD_REWARDED, AD_CLOSE, AD_GIVEUP))
-        # 「可操作」= 真能推进一步的标志。**「已获得奖励」单独在场不算** ——
-        #   2026-10-26: 模拟城市那种皮肤广告结束后左上只剩「已获得奖励」、关闭键被
-        #   游戏 logo 盖住（_fs_ad_stuck.png，关闭只有 0.55）→ 已经领到奖但什么也点不了。
-        #   若把它算成"广告层还在"，last_ad 每拍被刷新 → 早退永远不触发 → 又回到 user
-        #   抱怨的「没广告了还在等」。所以: 在场看 5 个标志，计时只看可操作的 4 个。
-        ad_actionable = any(st[k] is not None
-                            for k in (AD_SKIP, claim, AD_CLOSE, AD_GIVEUP))
-        if ad_visible:
-            seen_ad = True
-        if ad_actionable:
-            last_ad = now()
+        page_here = st[page] is not None
 
-        if st[AD_GIVEUP] is not None:
-            # 模态确认框优先（它盖住一切）：广告没满就点过关闭才会出现 → 点「放弃」退出。
-            #   ⭐ 2026-10-15: 不处理它 → 弹窗盖住广告页、之后所有点击全落空（卡死现场）
-            sc.click(st[AD_GIVEUP], "放弃(未获得奖励确认)")
-            time.sleep(0.8)
-        elif st[AD_SKIP] is not None:
-            sc.click(st[AD_SKIP], "不使用(跳过卡)")
-        elif st[claim] is not None:
-            sc.click(st[claim], "领取")
+        # 判层策略全在 AdWatch（见其 docstring）；这里只管流程语义 —— 领到没领到、业务页回没回。
+        act = w.step(sc, st, page_here=page_here)
+        if act == "claim":
             claimed = True
-            time.sleep(1.4)
             if sc.look(claim, AD_CLOSE)[claim] is None:
                 log("领取完成")
                 return "claimed"
-        elif st[AD_REWARDED] is not None and st[AD_CLOSE] is not None:
-            sc.click(st[AD_CLOSE], "广告关闭")
-            time.sleep(1.1)
-        elif st[AD_CLOSE] is not None and now() - t0 >= AD_FALLBACK_AT:
-            log(f"  「已获得奖励」始终未出现(皮肤差异) → 仅凭「关闭」关广告(t={now() - t0:.0f}s)")
-            sc.click(st[AD_CLOSE], "广告关闭(兜底)")
-            time.sleep(1.1)
-        elif (st[AD_REWARDED] is None and st[AD_CLOSE] is None and st[page] is None
-              and blind_left > 0 and now() - t0 >= AD_FALLBACK_AT
-              and now() - last_blind >= AD_BLIND_GAP):
-            # 广告层**一个标志都认不出**（又换皮）+ 业务页不在 → 只能按固定位盲点
-            log(f"  广告层模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点「关闭」"
-                f"(剩 {blind_left} 次) @{ad_close_pos(sc.w)}")
-            sc.click_at(*ad_close_pos(sc.w), "广告关闭(固定位兜底)")
-            blind_left -= 1
-            last_blind = now()
-            time.sleep(1.1)
-        elif claimed and st[AD_CLOSE] is None:
+        elif act == "idle" and claimed and st[AD_CLOSE] is None:
+            # 领过了、广告层也没了 → 业务页该回来了（原逻辑的 elif 分支，位置等价）
             return "page"
 
-        # 广告层消失后早退（见 docstring）
-        if seen_ad and not ad_actionable and now() - last_ad >= gone_grace:
-            if st[page] is not None:
-                log(f"广告层已消失 {gone_grace:.0f}s、业务页({page})已在 → 结束")
-                return "page"
-            log(f"广告层已消失 {gone_grace:.0f}s 且业务页({page})未回 → 提前收手")
-            return "gone"
+        g = w.gone(page_here=page_here, grace=gone_grace)
+        if g is not None:
+            return g
         time.sleep(interval)
     return "timeout"
 

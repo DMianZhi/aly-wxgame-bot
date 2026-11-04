@@ -233,6 +233,26 @@ def bare_case(cls, **attrs):
 
 
 @contextlib.contextmanager
+def fake_clock():
+    """只换虚拟时钟（不换取帧/点击）—— 给**纯策略**自检用（如 kit.AdWatch 的判层）。
+
+    与 replay() 的区别: replay 要一套真帧 + 点击驱动换帧；而「35s 该不该盲点」
+    这类问题跟画面无关，只需要能瞬间把时间推过去。用法:
+
+        with st.fake_clock() as clk:
+            clk.sleep(35)        # 虚拟推进 35s，几乎不花真实时间
+            ...
+    """
+    shim = _ShimTime(_time)
+    orig = _kit.time
+    _kit.time = shim
+    try:
+        yield shim
+    finally:
+        _kit.time = orig
+
+
+@contextlib.contextmanager
 def replay(frames: list[str], *, holds: dict[int, float] | None = None):
     """替换 wb.bot 的取帧/点击 + kit 的 sleep + cv2 落盘；退出时还原。"""
     import cv2
