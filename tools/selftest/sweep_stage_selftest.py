@@ -22,6 +22,8 @@
     ⑩ dry 零点击零写盘；⑪ 并发锁互斥；⑫ 小窗口(601x1143)下基准坐标必须换算
     ⑬ 换皮广告（深蓝底原生浮层）被 ad_close/ad_rewarded 的 _v3 变体命中
     ⑭ 活动弹窗（「无尽限时小组赛」）盖住面板 → 关弹窗后照常重进
+    ⑮ 广告页弹「暂未获得奖励」确认框 → 点「放弃」并判本轮没拿到（2026-11-04 抽
+       kit.AdWatch 时补的分支: 三个自写广告循环原来都没有它，会空转到超时）
 
 已知缺口（诚实标注）:
     「4星页签未选中」没有真帧（tabbar 模板只截过选中态），场景 ③b 用桩让 tab4 首次检查落空，
@@ -50,6 +52,7 @@ HOME = "_guildtest_home.png"                     # 真帧: 首页
 STAGE_PAGE = "snap_20261008_091133.png"          # 真帧: 关卡页(只有 stage_sweep)
 BAGFULL = "_diag_now.png"                        # 真帧: 扫荡面板 + 背包已满弹窗
 AD_QWEN = "_qwen_ad_native.png"                 # 真帧: 换皮广告（深蓝底原生浮层，已获得奖励态）
+AD_GIVEUP_F = "_diag_explore_stuck.png"         # 真帧: 广告页 + 「暂未获得奖励」确认框
 MCOUNT_REAL = "_ts_sweep_mcount.png"            # 合成帧: 真数字条带(gmc_2=273/289/268/304 → 最少=第 3)
 POPUP_BLOCK = "_sweep_popup_block.png"          # 真帧: 活动弹窗「无尽限时小组赛」盖在扫荡面板上
 #   ↑ 2026-10-25 实跑留证: 英雄模式第 3 轮开跑前弹窗自动弹出, 旧 open_panel 一帧找不到
@@ -370,6 +373,20 @@ def case_ad_newstyle(rp):
     return ok, " ".join(det)
 
 
+def case_ad_giveup(rp):
+    """⑮ 广告页弹「暂未获得奖励」确认框 → 点「放弃」并判本轮没拿到。
+
+    ⭐ 2026-11-04 抽 kit.AdWatch 时补的分支: sweep_stage/free_explore/free_treasure 三个
+      自写循环原来**都没有**它（只有 kit.ad_flow 有）→ 确认框一弹，循环只会看到
+      「全 None」，然后一路空转到 timeout（free_explore 现场 83.8s 卡死、整轮失效）。
+      这里验: 只点一下「放弃」、立刻返回「本轮没拿到」，不再死等 100s。
+    """
+    ok = sw.handle_ad(_sc())
+    clicks = rp.real_clicks
+    near = [(x, y) for x, y in clicks if abs(x - 299) <= 20 and abs(y - 871) <= 20]
+    return (ok is False and len(clicks) == 1 and len(near) == 1),         f"handle_ad={ok}(期望 False) 点击={clicks}(期望仅「放弃」@≈(299,871))"
+
+
 def case_popup_block(rp):
     """⑭ 活动弹窗盖住扫荡面板 → 关掉弹窗后照常进面板（2026-10-25 丢 3 次双倍的根因）。
 
@@ -403,6 +420,7 @@ SCENES = [
     ("面板被误关 → 复查重进", [HOME, P_NORMAL], case_panel_lost),
     ("换皮广告被新变体命中", [AD_QWEN], case_ad_newstyle),
     ("活动弹窗盖面板 → 关弹窗后重进", [POPUP_BLOCK, P_NORMAL], case_popup_block),
+    ("广告确认框 → 放弃(不空等)", [AD_GIVEUP_F], case_ad_giveup),
     ("dry 零点击零写盘", [P_NORMAL], case_dry),
     ("并发锁互斥", [P_NORMAL], case_lock),
 ]

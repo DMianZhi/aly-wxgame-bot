@@ -59,7 +59,6 @@ TAB4_SLOT = _bot.client_to_ref(430, 325, 812, 1518)
 TAB_SLOT_TOL = 70    # 选中块中心与 4星槽位中心的判定容差(px, 客户区)
 DOUBLE_TH = 0.93     # 「双倍奖励」按钮
 DONE_TH = 0.90       # 「扫荡完成」弹层
-AD_TH = 0.90         # 广告链路
 BLANK = _bot.client_to_ref(420, 620, 812, 1518)   # 「扫荡完成」弹层上的空白点（点它关弹层）
 OVERLAY_SIG = "sweep_done"
 BLANK_LIMIT = 3      # 连续几关无翻倍机会就收工
@@ -241,50 +240,52 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
 
     ⚠ 2026-11-04: 原来只有「超时(100s)才盲点」，且能不能关完全取决于 ad_rewarded
       （新皮肤压根不显示它）→ 现在用户口径的 **35s 上限**直接生效: 过 35s 就盲点关闭。
+    ⭐ 2026-11-04 判层策略整体交给 kit.AdWatch（与 free_explore / free_treasure /
+      ad_flow 共用同一份: 确认框放弃 / 跳过卡 / 35s 兜底 / 固定位盲点 / 关闭阈值）。
+      本函数只剩「关完有没有回到面板」这一步业务判断。
     """
-    t0 = kit.time.time()
-    end = t0 + timeout
-    blind = 0
-    while kit.time.time() < end:
-        hit = sc.find("jump_no", AD_TH)
-        if hit is not None:
-            sc.click(hit, "跳过卡弹窗 → 不使用")
-            kit.nap(0.8)
-            continue
-        if sc.find("ad_rewarded", AD_TH) is not None:
-            close = sc.find("ad_close", 0.93)
-            if close is not None:
-                sc.click(close, "关闭广告")
-            else:
-                sc.click_at(*kit.ad_close_pos(sc.w), "关闭广告(右上固定位兑底)")
-            kit.nap(0.8)
-            if sc.find("ad_rewarded", AD_TH) is None:
-                return True
-        elif kit.time.time() - t0 >= kit.AD_FALLBACK_AT:
-            # 广告最长 35s（用户口径）: 到点还没等到「已获得奖励」→ 不等了，按固定位关。
-            #   新皮肤（「试玩已结束」橙底）压根不显示该标记，旧逻辑要空等到 100s。
-            if blind == 0:
-                log(f"  广告已过 {kit.AD_FALLBACK_AT:.0f}s 仍无「已获得奖励」→ 固定位关广告(兑底)")
-            sc.click_at(*kit.ad_close_pos(sc.w), "广告35s兑底→右上关闭")
-            blind += 1
+    w = kit.AdWatch()
+
+    def back_on_page() -> bool:
+        return (panel_here(sc) or sc.find("sweep_done", DONE_TH) is not None)
+
+    while w.elapsed < timeout:
+        st = sc.look(*w.flags())
+        # page_here 只在能触发盲点的时段才算（<$AD_FALLBACK_AT 时 AdWatch 不用它，
+        #   而 panel_here 要多匹配几个模板，没必要每拍都付这个成本）
+        page_here = back_on_page() if w.elapsed >= kit.AD_FALLBACK_AT else False
+        act = w.step(sc, st, page_here=page_here)
+        if act in ("close", "close_force", "blind"):
             kit.nap(0.9)
-            if (panel_here(sc)
-                    or sc.find("sweep_done", DONE_TH) is not None):
-                log("兑底关闭广告成功（已回到游戏）")
+            if back_on_page():
+                log("关闭广告成功（已回到游戏）")
                 return True
-            if blind >= kit.AD_BLIND_TRIES:   # 点三次都没回去 → 不再盲点，交给后续判层报错
+            if act == "blind" and w.blind_exhausted:
+                # 点满 3 次都没回去 → 不再盲点，交给后续判层报错
                 return False
+            continue
+        if act in ("giveup", "skip"):
+            if act == "giveup":
+                # 广告没播完就被点了关闭（或皮肤把「关闭」认成了播放中状态）→
+                #   这一次没有翻倍奖励，别再空等；交给上层换关。
+                log("广告未播完（出现「暂未获得奖励」确认框）→ 本轮没拿到翻倍奖励")
+                return False
+            kit.nap(0.8)
             continue
         if sc.dry:
             return False
         kit.nap(1.1)
     log("广告等待超时")
+    if back_on_page():          # 已经回到面板了就别再盲点（会点到面板右上角的 X）
+        return True
     # 超时兑底：所有变体都没命中（广告又换皮）时，盲点右上角关闭位，复查是否已回到游戏
     for _ in range(2):
+        if back_on_page():
+            log("已达业务页，不再盲点")
+            return True
         sc.click_at(*kit.ad_close_pos(sc.w), "广告超时兑底→右上关闭")
         kit.nap(0.8)
-        if (panel_here(sc)
-                or sc.find("sweep_done", DONE_TH) is not None):
+        if back_on_page():
             log("兑底关闭广告成功（已回到游戏）")
             return True
     return False

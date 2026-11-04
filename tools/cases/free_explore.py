@@ -30,10 +30,8 @@ from wb.kit import log  # noqa: E402
 TH = 0.90               # 本用例整页阈值高于默认 0.86
 CLAIM_TH = 0.93         # exp_claim 需高阈值(与「免费领取」区分)
 REWARD_TIMEOUT = 120    # 点领取后等广告+恭喜的最长时间(广告 ≤35s，留余量)
-# 兜底时长 = 广告最长时长(用户口径 ≤35s，见 kit.AD_FALLBACK_AT)；到点不管识别结果如何都关
-AD_FALLBACK_AT = kit.AD_FALLBACK_AT
-CLOSE_RETRY_GAP = 6     # 点「广告关闭」的重试间隔(点击可能被游戏丢掉)
-AD_BLIND_TRIES = kit.AD_BLIND_TRIES   # 「关闭」模板一个都认不出时的固定位盲点次数上限
+PAGE = "exp_popup_close"  # 领取弹窗的框（判「业务页已回」用；只做保护，不当判据）
+# 广告层的判层策略（35s 上限 / 固定位兜底 / 确认框放弃 / 关闭重试间隔）全在 kit.AdWatch
 
 PLAN = """[dry] 计划:
   首页 --(star_explore 星际探索)--> 面板(exp_close)
@@ -56,37 +54,30 @@ def claim_button(sc: kit.Screen):
 
 
 def handle_reward(sc: kit.Screen, idx: int) -> bool:
-    """等广告/恭喜弹窗并完成领取。"""
-    t0 = kit.time.time()
-    last_close = -999.0
-    blind = 0
-    while kit.time.time() - t0 < REWARD_TIMEOUT:
-        el = kit.time.time() - t0
-        jno, adr, adc, cbtn = sc.look("jump_no", "ad_rewarded", "ad_close", "claim_btn").values()
-        log(f"  第{idx}轮 t={el:5.1f} 跳过卡={jno is not None} "
-            f"已获奖励={adr is not None} 广告关闭={adc is not None} 恭喜领取={cbtn is not None}")
+    """等广告/恭喜弹窗并完成领取（判层策略在 kit.AdWatch，2026-11-04 抽出）。
 
-        if cbtn is not None:
-            sc.click(cbtn, "恭喜弹窗-领取")
+    ⚠ 2026-10-15 实跑卡死(第2轮 等 120s 超时): 旧条件要求「已获得奖励」也命中才点关闭
+      → 换肤/分数偏低时一次都不点 → 空转到超时。现在由 AdWatch 统一处理「看到关闭就点」
+      + 「35s 到点仅凭关闭关」+ 「一个都认不出就固定位盲点」。
+    ⭐ 2026-11-04 新皮肤（「试玩已结束」橙底）实测这里**曾经**连「关闭」都拿不到 →
+      现在多了固定位兜底；同时补上 AdWatch 里的「暂未获得奖励」确认框分支（原来没有，
+      那种模态框一弹只会傻等到超时）。
+    """
+    w = kit.AdWatch()
+    while w.elapsed < REWARD_TIMEOUT:
+        st = sc.look(*w.flags(), PAGE)
+        log(f"  第{idx}轮 t={w.elapsed:5.1f} 跳过卡={st[kit.AD_SKIP] is not None} "
+            f"确认框={st[kit.AD_GIVEUP] is not None} 已获奖励={st[kit.AD_REWARDED] is not None} "
+            f"广告关闭={st[kit.AD_CLOSE] is not None} 恭喜领取={st[kit.CLAIM] is not None}")
+        # 弹窗框已在（右上角 X 命中）= 业务页已回 → 别让 35s 固定位盲点去点那个 X
+        act = w.step(sc, st, page_here=st.get(PAGE) is not None)
+        if act == "claim":
             return True
-        if jno is not None:
-            sc.click(jno, "不使用(跳过卡)")
-        elif adc is not None and (adr is not None or el >= AD_FALLBACK_AT):
-            # ⭐ 2026-10-15 实跑卡死(第2轮 等 120s 超时): 原条件要求「已获得奖励」也命中
-            #   才点关闭 → 换肤/分数偏低时 ad_rewarded 不命中(日志 已获奖励=False)，
-            #   一次都不点 → 空转到超时，且该轮失败后面全部跑不成。
-            #   改为: 只要看到「关闭」，或已等够兜底时长，就点；并允许重试(点击可能被丢)。
-            if el - last_close >= CLOSE_RETRY_GAP:
-                sc.click(adc, "广告关闭" + ("" if adr is not None else "(兜底)"))
-                last_close = el
-        elif adc is None and el >= AD_FALLBACK_AT and blind < AD_BLIND_TRIES \
-                and el - last_close >= CLOSE_RETRY_GAP:
-            # ⭐ 2026-11-04 新皮肤（「试玩已结束」橙底）: 旧 ad_close 变体全部失配时
-            #   连「关闭」都拿不到 → 只能按固定位盲点（广告 ≤35s，到点必已结束）。
-            log(f"  「关闭」模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点关闭")
-            sc.click_at(*kit.ad_close_pos(sc.w), "广告关闭(固定位兜底)")
-            blind += 1
-            last_close = el
+        if act == "giveup":
+            # 广告没播完就被点了关闭 → 本轮拿不到奖励，别在原地空转
+            log(f"第{idx}轮 广告未播完（出现「暂未获得奖励」确认框）→ 本轮判失败")
+            sc.shot(f"explore_noreward{idx}")
+            return False
         kit.nap(0.8)
 
     log(f"第{idx}轮 等待奖励超时")

@@ -32,7 +32,8 @@ import numpy as np  # noqa: E402
 
 TH = 0.85               # 通用阈值
 TH_ICON = 0.88          # 免费 icon(多命中): 0.88 时正好 2 个命中、无幻影
-TH_REWARDED = 0.93      # 广告「已获得奖励」——低于此是播放中的假命中，不许关广告
+TH_REWARDED = 0.93      # 广告「已获得奖励」的**确认**阈值: 低于此不当作播完，
+                        #   但要等 AdWatch 的 35s 到点再凭「关闭」关（不空等）
 FLOW_TIMEOUT = 150      # 单个宝箱(广告+开箱+领取)总超时
 # 金色宝箱检测区(2026-10-11 在 818x1507 实帧量得): 宝箱出现在卡带下方 y1007-1208。
 # 判据见 find_chest(数量区间 + bbox 宽度双条件, 防正常卡插画/兑换页金色钮误报)。
@@ -141,28 +142,22 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
     x0 = hit[0]
     log(f"=== {label} 免费寻宝 (icon at {x0},{hit[1]} score={hit[2]:.3f}) ===")
     sc.click(hit, f"{label}·免费广告icon")
-    t0 = kit.time.time()
-    ad_seen = False
+    # 广告层判层策略全在 kit.AdWatch（35s 上限 / 固定位兜底 / 确认框放弃 / 关闭重试）。
+    #   claim_first=False: 「恭喜获得」与「关闭」同时在场时**先关广告** —— 这是本用例
+    #   2026-10-11 实跑验证过的顺序，与 ad_flow 的不同，故作为参数保留。
+    w = kit.AdWatch(claim_first=False, rewarded_min=TH_REWARDED)
     chest = None
-    blind = 0           # 固定位盲点「关闭」的次数（模板全失配时，35s 后开始）
-    last_blind = -999.0
+    t0 = kit.time.time()
     while kit.time.time() - t0 < FLOW_TIMEOUT:
-        st = sc.look("jump_no", "claim_btn", "ad_rewarded", "ad_close", "treasure_help")
-        jno, cbtn, adr, adc = st["jump_no"], st["claim_btn"], st["ad_rewarded"], st["ad_close"]
+        st = sc.look(*w.flags(), "treasure_help")
         page = st["treasure_help"] is not None
-        adr_s = f"{adr[2]:.3f}" if adr else "——"
-        log(f"t={kit.time.time() - t0:5.1f} jump_no={jno is not None} claim={cbtn is not None} "
-            f"ad_close={adc is not None} ad_rewarded={adr_s} page={page}")
+        adr = st[kit.AD_REWARDED]
+        log(f"t={kit.time.time() - t0:5.1f} jump_no={st[kit.AD_SKIP] is not None} "
+            f"claim={st[kit.CLAIM] is not None} ad_close={st[kit.AD_CLOSE] is not None} "
+            f"ad_rewarded={f'{adr[2]:.3f}' if adr else '——'} page={page}")
 
-        if jno is not None:
-            sc.click(jno, "不使用(跳过卡)")
-            continue
-        if cbtn is not None:                        # 恭喜获得 → 领取
-            if adc is not None:
-                sc.click(adc, "广告关闭")
-                kit.nap(0.8)
-                continue
-            sc.click(cbtn, "领取")
+        act = w.step(sc, st, page_here=page)
+        if act == "claim":                          # 恭喜获得 → 领取
             kit.nap(0.8)
             if drain_claim(sc, x0):
                 log(f"{label} 领取完成: 免费icon 已消失(今日剩余次数 -1)")
@@ -170,40 +165,17 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
             log(f"{label} 已点领取，但该 icon 仍在 → 可能未成功")
             sc.shot(f"afterclaim_{label}")
             return False
-        if adr is not None and adc is not None and adr[2] >= TH_REWARDED:    # 广告播完 → 关
-            ad_seen = True
-            sc.click(adc, "广告关闭")
-            kit.nap(1.1)
-            continue
-        if adc is not None and kit.time.time() - t0 >= kit.AD_FALLBACK_AT:
-            # ⭐ 2026-10-15 实测（用户反馈「有卡流程了」）: 「已获得奖励」走**字形路径**时
-            #   分数可能落在 0.86~0.93 之间（欧派皮肤实测 0.9159）→ 既进不了上面
-            #   ≥TH_REWARDED(0.93) 的分支，又因 adr 非 None 跳过下面「被盖住」兜底
-            #   → 干等到 150s 超时（实测 t=103.9→150 一直 True/True/False）。
-            #   超过 AD_FALLBACK_AT 秒仍只有「关闭」→ 只凭「关闭」关掉（兑底差允）。
-            log(f"  「已获得奖励」分数长期不足(adr={adr_s}) → 仅凭「关闭」关广告")
-            ad_seen = True
-            sc.click(adc, "广告关闭(兜底)")
-            kit.nap(1.1)
-            continue
-        if not page and adc is None and adr is None:
-            # 页面被全屏广告/弹层盖住 —— 广告**播放中**千万别在这里点屏幕
-            # （实测广告播放中 ad_close 可能检不到，盲点会点到广告内容）。
-            # ⭐ 2026-11-04 用户口径: 广告最长 35s → 过 35s 必已结束，此时模板全失配
-            #   （新皮肤「试玩已结束」橙底）就按固定位盲点关闭，不再一路等到 FLOW_TIMEOUT。
-            el = kit.time.time() - t0
-            if (el >= kit.AD_FALLBACK_AT and blind < kit.AD_BLIND_TRIES
-                    and el - last_blind >= 6):
-                log(f"  广告层模板全失配且已过 {kit.AD_FALLBACK_AT:.0f}s → 固定位盲点关闭")
-                sc.click_at(*kit.ad_close_pos(sc.w), "广告关闭(固定位兜底)")
-                blind += 1
-                last_blind = el
-            elif el > 60 and not ad_seen:
-                log("[warn] 广告已 >60s 仍未出现「已获得奖励」，继续等")
-            kit.nap(1.1)
+        if act == "giveup":
+            # 广告没播完就关了 → 本次宝箱没奖励。原来没有这个分支（那种模态框一弹，
+            # 本循环只会看到「全 None」然后空转到 FLOW_TIMEOUT）。
+            log(f"{label} 广告未播完（「暂未获得奖励」确认框）→ 本次判失败")
+            sc.shot(f"noreward_{label}")
+            return False
+        if act != "idle":                           # skip/close/close_force/blind 已动手
+            kit.nap(0.8 if act == "skip" else 1.1)
             continue
         # 广告已关、寻宝页回来了 → 改版流程: 卡上出现**金色宝箱**, 点它开箱
-        if ad_seen and page:
+        if w.seen_ad and page:
             chest = chest or find_chest(sc)
             if chest is not None:
                 log(f"金色宝箱出现 ({chest[0]},{chest[1]}) → 点击开箱")
