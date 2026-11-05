@@ -728,7 +728,8 @@ def _template_variants(name: str):
 
     out, missing = [], False
     # ⚠ 2026-11-04 加 _v5: 「试玩已结束」橙底皮肤（tools/crop/crop_adtryplay.py）。
-    for suffix in ("", "_v2", "_v3", "_v4", "_v5"):
+    # ⚠ 2026-11-05 加 _v6: 「奔奔王国」可玩广告到账页（半透明药丸透树，见 _v6 裁图注释）。
+    for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6"):
         p = TEMPLATE_PATH(name + suffix)
         t = cv2.imread(str(p)) if p.is_file() else None
         if t is not None:

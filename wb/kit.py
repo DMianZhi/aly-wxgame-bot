@@ -985,6 +985,14 @@ AD_FALLBACK_AT = 35.0
 AD_CLOSE_FIXED = (60, 131)   # 距**右边缘** 60px、距**顶部** 131px（见 ad_close_pos）
 AD_BLIND_TRIES = 3           # 固定位盲点最多几次（点击可能被游戏/浮层丢掉）
 AD_BLIND_GAP = 3.0           # 两次盲点之间的最小间隔(秒)
+# 「关闭」点了没反应 → 换点重试（2026-11-05 奔奔王国可玩广告皮肤）。
+#   病根: 那套皮肤的药丸**半透明透树**，颜色变体全灭（ad_close 0.712 / v3 0.712），
+#   唯一过闸的是 ad_close_v4 —— 一张 **20x28 的单字「闭」** 裁图，中心落在 (798,134)，
+#   比各皮肤实测可点的 764~784 偏右 16~34px → 连点 8 次全被吞、白转 3 分钟。
+#   （新裁 ad_close_v6 让这点能认出来；这里再加一道与坐标无关的保险:
+#    点完「关闭」过 AD_RETRY_AFTER 秒广告层还在 = 点空 → 换**另一个点**再点。）
+AD_RETRY_AFTER = 2.5         # 点「关闭」后多久复查是否生效(秒)
+AD_RETRY_TRIES = 2           # 「关闭」疑似被吞 → 换点重试的最多次数
 
 
 def ad_close_pos(w: int) -> tuple[int, int]:
@@ -1034,6 +1042,10 @@ class AdWatch:
            最多 AD_BLIND_TRIES 次、间隔 ≥ AD_BLIND_GAP。安全闸: 「已获得奖励」或
            「领取」在场时**绝不盲点** —— 盲点落点 (w-60,131) 正好是弹窗右上角的 X
            （模拟城市那种关闭键被盖住的皮肤，盲点会把待领的奖励刷掉）。
+        7. 点完「关闭」过 AD_RETRY_AFTER(2.5s) 广告层**还在** → 判「点击被吞」，
+           换一个落点再点（固定位 → 模板命中中心），最多 AD_RETRY_TRIES 次。
+           （2026-11-05 奔奔王国皮肤: 单字变体 _v4 的落点偏右 16~34px，连点 8 次全空；
+            业务页已回或广告层已消失时**不**重试，防把业务弹窗再点一遍。）
 
     claim_first: free_treasure 是 claim_first=False（「恭喜获得」与「关闭」同时在场时先关广告，
       那是它 2026-10-11 实跑验证过的顺序）；其余链路用默认 True。
@@ -1051,6 +1063,9 @@ class AdWatch:
         self.blind_left = AD_BLIND_TRIES
         self.seen_ad = False            # 本次流程里是否**见过**广告层（早退判据用）
         self.last_action = self.t0      # 最后一次可操作标志出现的时刻（早退计时用）
+        self.close_at: float | None = None          # 上次点「关闭」的时刻（换点重试用）
+        self.close_point: tuple[int, int] | None = None   # 上次点「关闭」的落点
+        self.close_retry = AD_RETRY_TRIES           # 换点重试余额
 
     # ---- 给调用方用的探针 ----------------------------------------
     def flags(self) -> tuple[str, ...]:
@@ -1065,11 +1080,52 @@ class AdWatch:
     def blind_exhausted(self) -> bool:
         return self.blind_left <= 0
 
+    # ---- 点击「关闭」（带落点留档，供换点重试用） ------------------
+    def _click_close(self, sc: Screen, hit, what: str, *, retry: bool = False) -> None:
+        """点「关闭」并记住落点 —— 下一次同层复查才知道「刚才点的是哪儿」。"""
+        sc.click(hit, what)
+        self.close_at = now()
+        self.close_point = (int(hit[0]), int(hit[1]))
+        if retry:
+            self.close_retry -= 1
+
+    def _alt_close_point(self, sc: Screen, st: dict, *,
+                         page_here: bool = False) -> tuple[int, int] | None:
+        """上次点「关闭」被吞了 → 返回一个**不同的**落点；否则 None。
+
+        ⚠ 只在「广告层仍在场」时触发（关闭/已获得奖励/领取任一命中）:
+          广告层已经没了说明点击生效了，换点重试会把业务弹窗再点一遍。
+        ⚠ 业务页已经回来也不再点（此时广告层模板多半是**假阳性**）。
+        落点顺序: 固定位 ad_close_pos()（各皮肤都在药丸内）→ 本轮模板命中中心
+          （与上次落点差得太近就放弃，避免原地连点）。
+        """
+        if self.close_at is None or self.close_retry <= 0:
+            return None
+        if now() - self.close_at < AD_RETRY_AFTER:
+            return None
+        if page_here:
+            return None
+        x = st.get(AD_CLOSE)
+        # ⚠ 药丸都认不出来时**不**重试: 盲点会落到广告正文上（同 AD_BLIND 的安全闸）。
+        #   只有「已获得奖励」在场（关闭键被盖住）的皮肤也不碰 —— 那是设计上的等待态。
+        if x is None:
+            return None
+        last = self.close_point or (0, 0)
+        # 候选只认「关闭」这个按钮: 固定位 → 本轮 ad_close 命中中心。
+        #   ⚠ 不能拿 ad_rewarded（「已获得奖励」是**徽标不是按钮**，实测回放到
+        #     (264,134) 的左上角字上）—— 换点换到徽标上等于白点一次。
+        for pt in (ad_close_pos(sc.w), (int(x[0]), int(x[1]))):
+            # 只要**不是同一个像素**就值得再点（药丸内换一小段；±3px 以内视为原地）
+            if abs(pt[0] - last[0]) + abs(pt[1] - last[1]) > 3:
+                return pt
+        return None
+
     # ---- 判层 ----------------------------------------------------
     def step(self, sc: Screen, st: dict, *, page_here: bool = False) -> str:
         """看广告层这一拍该干什么；会**自己点击**。返回处置名。
 
-        'giveup' | 'skip' | 'claim' | 'close' | 'close_force' | 'blind' | 'idle'
+        'giveup' | 'skip' | 'claim' | 'close' | 'close_force' | 'close_retry'
+        | 'blind' | 'idle'
         """
         g, s = st.get(AD_GIVEUP), st.get(AD_SKIP)
         c, r, x = st.get(self.claim), st.get(AD_REWARDED), st.get(AD_CLOSE)
@@ -1088,6 +1144,15 @@ class AdWatch:
             sc.click(s, "不使用(跳过卡)")
             return "skip"
 
+        # 上一拍点了「关闭」但广告层还在（点击被吞）→ 换一个点再点（2026-11-05）
+        alt = self._alt_close_point(sc, st, page_here=page_here)
+        if alt is not None:
+            log(f"  「关闭」点空了（{now() - (self.close_at or now()):.1f}s 画面没动）"
+                f" → 换点重试 @{alt}(剩 {self.close_retry} 次)")
+            self._click_close(sc, (alt[0], alt[1], 0.0), "广告关闭(换点重试)", retry=True)
+            time.sleep(1.1)
+            return "close_retry"
+
         # 领取 / 关闭 的先后: 两者同时在场 = 广告其实已经结束（原生浮层只是还没收），
         #   默认先点「领取」（ad_flow 跑了两个月的顺序）；free_treasure 反过来。
         if self.claim_first:
@@ -1096,30 +1161,30 @@ class AdWatch:
                 time.sleep(1.4)
                 return "claim"
             if done_rewarded and x is not None:
-                sc.click(x, "广告关闭")
+                self._click_close(sc, x, "广告关闭")
                 time.sleep(1.1)
                 return "close"
             if x is not None and el >= AD_FALLBACK_AT:
                 log(f"  「已获得奖励」始终未出现(皮肤差异) → 仅凭「关闭」关广告(t={el:.0f}s)")
-                sc.click(x, "广告关闭(兜底)")
+                self._click_close(sc, x, "广告关闭(兜底)")
                 time.sleep(1.1)
                 return "close_force"
         else:
             if c is not None:
                 if x is not None:
-                    sc.click(x, "广告关闭")
+                    self._click_close(sc, x, "广告关闭")
                     time.sleep(0.8)
                     return "close"
                 sc.click(c, "领取")
                 time.sleep(0.8)
                 return "claim"
             if done_rewarded and x is not None:
-                sc.click(x, "广告关闭")
+                self._click_close(sc, x, "广告关闭")
                 time.sleep(1.1)
                 return "close"
             if x is not None and el >= AD_FALLBACK_AT:
                 log(f"  「已获得奖励」分数长期不足 → 仅凭「关闭」关广告(t={el:.0f}s)")
-                sc.click(x, "广告关闭(兜底)")
+                self._click_close(sc, x, "广告关闭(兜底)")
                 time.sleep(1.1)
                 return "close_force"
 
