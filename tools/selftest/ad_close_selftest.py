@@ -59,6 +59,7 @@ AD_CLAIM = "_adclaim_get.png"          # 「恭喜获得」结算页（广告页
 AD_GIVEUP_F = "_diag_explore_stuck.png"  # 广告页 + 「暂未获得奖励」确认框（2026-10-15 真帧）
 GRP_RANK = "_grp_rank_page.png"       # 「无尽限时小组赛」结算排行页（2026-10-28 三连挂现场）
 AD_TRYPLAY = "_ad_tryplay_end.png"    # 2026-11-04 新皮肤「试玩已结束/前往继续体验」橙底页
+AD_BENBEN = "_fs_fs_timeout4.png"    # 2026-11-05 「奔奔王国」可玩广告到账页（半透明药丸透树）
 FLOAT_Y = 260                          # 顶部广告浮层下界（真实浮层在基准 y≈100~170）
 
 
@@ -210,6 +211,31 @@ def scene_close_tryplay(rp):
     return ok, f"close_ad_page={got} 事件={rp.events} {note}（新皮肤）"
 
 
+def scene_close_retry(rp):
+    """①d 「奔奔王国」可玩广告: 第一次点「关闭」被吞 → 2.5s 后**换点重试**。
+
+    ⭐ 2026-11-05 现场（logs/fs_20261105-084122.log）: 这套皮肤的药丸半透明透树，
+      ad_close 颜色变体全灭（0.712），唯一过闸的是 ad_close_v4 —— 一张 20x28 的
+      单字「闭」裁图，中心 (798,134) 比各皮肤实测可点的 764~784 偏右 16~34px
+      → 连点 **8 次全被吞**、白转 3 分钟才 timeout。
+    两个修复点这里一起验:
+      1) 新裁 ad_close_v6（本帧 1.000）把落点拉回药丸中心；
+      2) 与坐标无关的保险: 点完「关闭」过 AD_RETRY_AFTER 秒广告层还在 →
+         判「点空」→ 换**另一个点**再点（固定位），最多 AD_RETRY_TRIES 次。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    w = kit.AdWatch(settle=0.0)
+    # 复现当日那次被吞的点击: _v4（单字「闭」）的落点 (798,134)，比药丸中心右 16~34px
+    w._click_close(sc, (798, 134, 0.0), "广告关闭")
+    kit.time.sleep(kit.AD_RETRY_AFTER + 0.2)         # 等过复查窗口（虚拟时钟）
+    acts = [w.step(sc, sc.look(*w.flags()))]         # 广告层还在 → 换点重试
+    clicks = rp.real_clicks
+    lay, note = _all_in_float(rp)
+    moved = len(clicks) == 2 and clicks[0] != clicks[1]
+    ok = acts == ["close_retry"] and moved and lay
+    return ok, (f"动作={acts} 点击={clicks}（期望换点重试且落点变到药丸中心）{note}")
+
+
 def scene_blind_pos(rp):
     """⑭ 35s 兜底「固定位」必须落在「关闭」药丸内（各皮肤）。
 
@@ -248,6 +274,7 @@ if __name__ == "__main__":
         ("① 播完页 → 点「关闭」(今日皮肤)", [AD_DONE], scene_close_done),
         ("①b 播完页 → 点「关闭」(旧皮肤)", [AD_DONE2], scene_close_done2),
         ("①c 「试玩已结束」新皮肤 → 点「关闭」", [AD_TRYPLAY], scene_close_tryplay),
+        ("①d 奔奔王国皮肤 → 关闭点空后换点重试", [AD_BENBEN, AD_BENBEN], scene_close_retry),
         ("② 播放中页 → 也能关且只点浮层", [AD_PLAY], scene_close_playing),
         ("③ 首页帧 → 零点击", [HOME], scene_home_noop),
         ("④ goto_home 遇广告页 → 自愈回首页", [AD_DONE, HOME], scene_goto_home_recovers),
