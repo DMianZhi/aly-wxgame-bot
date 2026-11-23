@@ -780,6 +780,12 @@ GROUP_POPUP_LATER = "grp_later" # 其左下「稍后参与」
 #   act/rw/cr 三条用例全部 code=1（5 张留证帧逐像素差 <1%，确认停在同一页）。
 GROUP_RANK_TITLE = "grp_rank_title"   # 本页页标「无尽限时小组赛」（判页证据）
 GROUP_RANK_CLAIM = "grp_rank_claim"   # 本页页底「领取奖励」（唯一出口 + 点击目标）
+# ⚠ 2026-11-23 新增: 周一「本周超频装备」弹窗（真帧 shots/_wk_hyper_popup.png）。
+#   周一随无尽挑战赛刷新，游戏会**叠两层**弹窗：底层「无尽挑战赛」（稍后参与/立即参加，
+#   与小组赛同一壳），上层再压一张「本周超频装备」装备预告 —— 它把 grp_x 的位置
+#   整个盖住，dismiss_group_popup 旧的「点 grp_x」够不到也关不掉 → 扫荡被双层弹窗卡死。
+WK_HYPER_TITLE = "wk_hyper_title"   # 弹窗标题「本周超频装备」（判层证据，白字紫底）
+WK_HYPER_GOTIT = "wk_hyper_gotit"   # 「知道了」黄键（点击目标）
 # ↑ 2026-10-25 补: 弹窗**盖在快速扫荡面板上**时，「立即参加」的底色跟首页版不同，
 #   实测分数掉到 0.83（模板含按钮周围的原背景）→ 旧的「立即参加 + X 双条件」判否，
 #   于是 sweep_stage 英雄模式第 3 轮导航失败退场，当天还剩 3 次双倍奖励没用掉。
@@ -797,6 +803,14 @@ def dismiss_group_popup(sc: Screen) -> bool:
     ⚠ 2026-10-25：弹窗盖在扫荡面板上时「立即参加」只 0.83 → 加「稍后参与」当第二证据
       （见 GROUP_POPUP_LATER 注释）。
     """
+    # ⚠ 2026-11-23（周一实测）：周一随无尽挑战赛刷新会**先叠一层「本周超频装备」**，
+    #   它把 grp_x 盖住 → 必须先点「知道了」剥掉上层，再回到原判据关下层
+    #   （标题+黄键双证据：「知道了」与「领取奖励」等黄键同构，单看会串台）。
+    hyper = sc.look(WK_HYPER_TITLE, WK_HYPER_GOTIT, th=0.90)
+    if hyper.get(WK_HYPER_TITLE) is not None and hyper.get(WK_HYPER_GOTIT) is not None:
+        sc.click(hyper[WK_HYPER_GOTIT], "关闭「本周超频装备」弹窗(知道了)")
+        time.sleep(0.8)
+        return True            # 下层「无尽挑战赛」留给调用方的重试循环按原判据关
     st = sc.look(GROUP_POPUP_JOIN, GROUP_POPUP_LATER, GROUP_POPUP_X, th=0.90)
     x = st.get(GROUP_POPUP_X)
     if x is None or x[2] < 0.93:
