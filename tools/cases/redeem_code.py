@@ -3,8 +3,8 @@
 
 链路（用户口径 2026-10-13）
     ① 工具箱小程序「Yang昜工具箱」→ 确保停在「兑换码」列表页
-    ② 底部「批量复制」→ 弹窗里「今日失效」**默认已勾选** → 点「复制所选内容」
-    ③ 读剪贴板（形如 `今日失效兑换码： A, B, C, D`）→ 解析出码列表
+    ② 底部「批量复制」→ 弹窗里「新增」与「今日失效」**默认已勾选** → 点「复制所选内容」
+    ③ 读剪贴板（形如 `今日新增兑换码： A, B` + `今日失效兑换码： C, D`）→ 解析出码列表
     ④ 回游戏：首页 → 齿轮(设置) → 兑换 → 【逐码】输入框输入 → 点「兑换」→ 关结果弹层
     ⑤ 关设置面板 → 回首页
 
@@ -16,6 +16,10 @@
   - 小程序与游戏**同一进程**（pid 相同，两个 HWND）→ 每次点击前必须切前台，
     wb.bot._guard_click 已内建（SetWindowPos 提 z 序 + 重试 SetForegroundWindow）。
   - 剪贴板是唯一数据通道：点「复制所选内容」后**轮询**剪贴板变化，不能写死 sleep。
+  - 2026-12-05 起取码全程改「模板定位 + 判弹窗 + 重试」：工具栏「批量复制」、弹窗标题、
+    蓝钮三件套模板（templates/rd_tool_batch|rd_batch_title|rd_copy_btn.png，由
+    tools/crop/crop_rdbatch.py 裁）。死坐标 + 固定 0.8s 等待会把「弹窗没渲染完」当成
+    「点击未生效」，一下打空就整轮取码失败（rd_20261205-140233.log）。
   - 窗口尺寸与实测不一致时按比例换算（本机实测：游戏 826x1503 / 小程序 1455x1369）。
   - 兑换结果弹层未知：成功/失败/重复都要兜住并关掉，不因单个码失败中断整轮。
 
@@ -36,7 +40,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from wb import bot, kit  # noqa: E402
-from wb.cfg import SHOTS_DIR  # noqa: E402
 from wb.kit import log, nap  # noqa: E402
 
 # ---- 实测基准尺寸 ------------------------------------------------
@@ -56,9 +59,13 @@ TOOL_WAIT = 75.0                    # 冷启动等待上限(微信拉起小程�
 # ⚠ 2026-10-14 全部重标（小程序真实窗口 731×1369）：旧值按误测的 1455 基准标注，
 #   除 XY_HOME_CODE_ENTRY 恰好落在窗口内，其余 x 均 >731 → 永远点不到。
 XY_HOME_CODE_ENTRY = (283, 707)     # 首页「雷霆兑换码」入口（单屏基准；仅模板未命中时兜底）
-XY_BATCH_COPY = (268, 1330)         # 底部工具栏「批量复制」（实测）
-XY_COPY_SELECTED = (378, 768)       # 弹窗「复制所选内容」（实测；「今日失效」默认已勾选）
-XY_BATCH_CLOSE = (378, 857)         # 弹窗「关闭」（实测）
+# ⚠ 2026-12-05 重标：工具栏是**横向排布的文字条**（提醒管理/批量复制/显使用/失效/设置/分享），
+#   旧的 (268,1330) 落在「批量复制」右边缘、y 压在字底边（字形 1308..1331）→ 稍有抖动/换高度
+#   就点空（rd_20261205-140233.log 就是点了半天没弹出批量复制层）。现在改由模板
+#   rd_tool_batch 命中中心来点，这里的常量只作兜底，取实测字形中心。
+XY_BATCH_COPY = (250, 1321)         # 底部工具栏「批量复制」字形中心（兜底）
+XY_COPY_SELECTED = (377, 764)       # 弹窗「复制所选内容」蓝钮中心（兜底）
+XY_BATCH_CLOSE = (377, 857)         # 弹窗「关闭」中心（兜底）
 
 # ---- 游戏坐标（客户区实测 @826x1503）------------------------------
 XY_SETTING = (745, 1226)            # 首页右下角齿轮(设置)
@@ -179,15 +186,39 @@ def launch_tool(dry: bool = False) -> bool:
     return True
 
 
+def close_tool(*, dry: bool = False) -> bool:
+    """关掉工具箱小程序顶层窗口（取完码后不把第三方窗口留在桌面）。
+
+    2026-11-27 用户要求: 会拉开第三方窗口的用例执行完要关掉。小程序窗口与游戏
+    同进程但 HWND 独立，WM_CLOSE 只关它自己；没有窗口时幂等返回 True。
+    """
+    rect = bot.find_game_window(TOOL_TITLE)
+    if rect is None:
+        return True
+    log(f"关闭工具箱小程序窗口 {rect}")
+    ok = bot.close_window(rect, timeout=8.0, dry=dry)
+    if not ok:
+        log("⚠ 小程序窗口未关掉")
+    return ok
+
+
 def parse_codes(text: str) -> list[str]:
-    """从剪贴板文本解析兑换码（去重、保序）。需要含「兑换码」标记。"""
+    """从剪贴板文本解析兑换码（去重、保序）。需要含「兑换码」标记。
+
+    2026-12-05 实测：小程序弹窗默认**同时勾选「新增」与「今日失效」**，剪贴板变成
+        今日新增兑换码： A, B
+        今日失效兑换码： C, D
+        #小程序:Yang昜工具箱
+    旧实现只按首个「兑换码」切一刀取尾段（碰巧也能捞到两段，但两段标签混在一截里）；
+    现在按「兑换码」逐段扫描，段内只取 6~12 位字母数字（中文段标题/#小程序尾巴自然滤掉）。
+    """
     if CLIP_MARK not in text:
         return []
-    head = text.split(CLIP_MARK, 1)[1]
     out: list[str] = []
-    for m in CODE_RE.findall(head):
-        if m not in out:
-            out.append(m)
+    for seg in text.split(CLIP_MARK)[1:]:
+        for m in CODE_RE.findall(seg):
+            if m not in out:
+                out.append(m)
     return out
 
 
@@ -209,13 +240,70 @@ def codes_from_text(text: str) -> list[str]:
     return out
 
 
-def batch_copy(sc, wait: float = 8.0) -> list[str]:
-    """批量复制「今日失效」码：点按钮 → 轮询剪贴板 → 解析。
+def _open_batch_dialog(sc, tries: int = 3) -> bool:
+    """点底部「批量复制」并**等弹窗真的出来**；没出来就再点（模板优先，坐标兜底）。
+
+    ⚠ 2026-12-05 修（rd_20261205-140233.log / rd_20261204-090946.log）：
+      旧实现点完批量复制只 sleep 0.8s 就去点「复制所选内容」。弹窗还在动画/未渲染完时
+      这一下落在遮罩上 → 把弹窗关掉，剪贴板始终是哨兵 → 日志只能含糊地写「点击未生效」。
+      现在：① 工具栏按钮走模板 rd_tool_batch 命中字形中心（旧死坐标压在字形右/下边缘，
+      窗口高度抖一点就点空）；② 点完轮询 rd_batch_title / rd_copy_btn 确认弹窗出现，
+      最多 3 轮，失败留证。
+    """
+    for i in range(1, tries + 1):
+        hit = sc.find("rd_tool_batch", 0.88)
+        if hit is not None:
+            sc.click(hit, f"批量复制(模板·第{i}次)")
+        else:
+            sc.click_at(*_t(XY_BATCH_COPY), f"批量复制(坐标·第{i}次)")
+        for _ in range(8):                       # 最多等 ~4s（小程序渲染慢时够用）
+            nap(0.5)
+            if (sc.find("rd_batch_title", 0.88) is not None
+                    or sc.find("rd_copy_btn", 0.88) is not None):
+                return True
+        log("⚠ 批量复制弹窗没弹出来 → 再点一次")
+    return False
+
+
+def _poll_clip(pyperclip, wait: float) -> tuple[list[str], str]:
+    """轮询剪贴板直到出现非哨兵内容；返回 (解析出的码, 最后读到的文本)。"""
+    end = time.time() + wait
+    last = ""
+    while time.time() < end:
+        nap(0.5)
+        now = pyperclip.paste()
+        if now and now != SENTINEL:
+            last = now
+            codes = parse_codes(now)
+            if codes:
+                return codes, last
+    return [], last
+
+
+def _close_batch_dialog(sc) -> None:
+    """关「批量复制」弹窗：点「关闭」（兜底坐标）→ 用弹窗标题复查 → 没关掉就补点。
+
+    ⚠ 「关闭」紧贴蓝钮下方、弹窗又是窗口居中布局，它的位置随窗口尺寸稳定，不值得单独
+      裁模板；真正的风险是「没关掉」把小程序留在弹窗态，所以关完必须复查一次。
+    """
+    sc.click_at(*_t(XY_BATCH_CLOSE), "关闭批量复制弹窗")
+    nap(0.8)
+    if sc.find("rd_batch_title", 0.88) is not None:
+        sc.click_at(*_t(XY_BATCH_CLOSE), "关闭批量复制弹窗(补)")
+        nap(0.6)
+
+
+def batch_copy(sc, wait: float = 8.0) -> list[str] | None:
+    # 返回 None = 今日无失效码(正常)；[] = 复制失败；list = 拿到的码
+    """批量复制「今日失效」码：开弹窗 → 点复制 → 轮询剪贴板 → 解析。
 
     ⚠ 判据**不能**用「内容 != 上一次」：同一天重跑时上轮已把同一批码写进剪贴板，
     内容相同 → 会被误判成「复制失败」直接退出（2026-10-13 实测踩到）。
     改法：先把剪贴板写成**哨兵值**，只要之后出现「含『兑换码』标记且能解析出码」
     的内容就认成功 —— 无论它是否与历史内容相同。
+
+    ⚠ 2026-12-05 再加：点「复制所选内容」也要**验证 + 重试**（蓝钮走模板命中）。
+      弹窗可能晚到、点击可能被吞；此时再点一次即可，不再一次定生死。
     """
     try:
         import pyperclip
@@ -226,21 +314,37 @@ def batch_copy(sc, wait: float = 8.0) -> list[str]:
         pyperclip.copy(SENTINEL)                        # 清场：屏蔽旧内容干扰
     except Exception:
         pass
-    sc.click_at(*_t(XY_BATCH_COPY), "批量复制")
-    nap(0.8)
-    sc.click_at(*_t(XY_COPY_SELECTED), "复制所选内容(今日失效)")
-    end = time.time() + wait
-    while time.time() < end:
-        nap(0.5)
-        now = pyperclip.paste()
-        if now and now != SENTINEL:
-            codes = parse_codes(now)
-            if codes:
-                log(f"剪贴板拿到 {len(codes)} 个今日失效码: {', '.join(codes)}")
-                sc.click_at(*_t(XY_BATCH_CLOSE), "关闭批量复制弹窗")
-                nap(0.8)
-                return codes
-    log("✗ 剪贴板未拿到兑换码（批量复制失败/今日无失效码）")
+    if not _open_batch_dialog(sc):
+        log("✗ 连点 3 次也没弹出「批量复制」层（小程序 UI 可能改版）")
+        sc.shot("batch_copy_no_dialog")
+        return []
+    codes: list[str] = []
+    last = ""
+    for attempt in range(1, 4):
+        hit = sc.find("rd_copy_btn", 0.88)
+        if hit is not None:
+            sc.click(hit, f"复制所选内容(蓝钮·第{attempt}次)")
+        else:
+            sc.click_at(*_t(XY_COPY_SELECTED), f"复制所选内容(坐标·第{attempt}次)")
+        codes, last = _poll_clip(pyperclip, wait)
+        if codes:
+            log(f"剪贴板拿到 {len(codes)} 个码: {', '.join(codes)}")
+            break
+        if last and CLIP_MARK in last:          # 复制成功但列表为空，不用再重试
+            break
+        log(f"⚠ 剪贴板还是哨兵（第{attempt}次复制没生效）→ 再点一次")
+    _close_batch_dialog(sc)
+    if codes:
+        return codes
+    # 2026-11-26 区分两种结局(rd_20261126-090914.log 前一律算失败):
+    #   剪贴板已被小程序改写、带「兑换码」标记但解不出码 → 复制动作成功了，
+    #     只是列表为空 → 今日无码可兑，正常结束(返回 None)；
+    #   剪贴板仍是哨兵 → 复制压根没生效 → 留证，仍算失败。
+    if last and CLIP_MARK in last:
+        log("今日无失效兑换码（剪贴板已拿到列表头、列表为空）→ 跳过，不算失败")
+        return None
+    log("✗ 剪贴板未拿到兑换码（复制所选内容点击未生效）")
+    sc.shot("batch_copy_fail")
     return []
 
 
@@ -381,23 +485,33 @@ def run(sc, args) -> bool:                              # noqa: C901
             log("✗ --codes 里没解析出有效兑换码")
             return False
     else:
-        tsc = tool_screen(args.dry)
-        if tsc is None and not args.dry:
-            # ⭐ 用户要求(2026-10-14): 小程序没开就**自己拉起**（桌面快捷方式），
-            #   别让人先手动开——之前没开就 code=1 失败。
-            if launch_tool(dry=False):
-                tsc = tool_screen(dry=False, wait=TOOL_WAIT)
-        if tsc is None:
-            if args.dry:
-                log("[dry] 小程序未开（实跑时会自动启动）→ 计划模式直接结束")
-                return True
-            log("✗ 找不到工具箱小程序窗口（Yang昜工具箱）→ 请确认微信已登录")
+        # 2026-11-27: 取码路径无论成败都在 finally 里关掉小程序窗口
+        failed = None
+        try:
+            tsc = tool_screen(args.dry)
+            if tsc is None and not args.dry:
+                if launch_tool(dry=False):
+                    tsc = tool_screen(dry=False, wait=TOOL_WAIT)
+            if tsc is None:
+                if args.dry:
+                    log("[dry] 小程序未开（实跑时会自动启动）→ 计划模式直接结束")
+                    return True
+                log("✗ 找不到工具箱小程序窗口（Yang昜工具箱）→ 请确认微信已登录")
+                failed = "no_window"
+            else:
+                setup_layout(tsc)
+                if not ensure_code_page(tsc):
+                    log("✗ 未能进入小程序兑换码页（看不到「今晚失效」标签）")
+                    failed = "no_code_page"
+                else:
+                    codes = batch_copy(tsc)
+        finally:
+            if not args.dry:
+                close_tool()
+        if failed is not None:
             return False
-        setup_layout(tsc)          # ⭐ 探测单屏/分屏，定下内容画布平移
-        if not ensure_code_page(tsc):
-            log("✗ 未能进入小程序兑换码页（看不到「今晚失效」标签）")
-            return False
-        codes = batch_copy(tsc)
+        if codes is None:
+            return True                     # 今日无失效码，正常结束
         if not codes:
             return False
     if not args.all and len(codes) > args.max:

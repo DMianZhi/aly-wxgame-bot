@@ -297,6 +297,9 @@ def do_wechat(game_sc, *, like: bool, comment: bool,
     if not ok:
         wx.shot("cr_wx_partial")
     wx_gift_center(wx)               # 礼包与点赞/评论独立
+    # 2026-11-27 用户要求: 跨窗口用例执行完后关掉拉开的第三方窗口;
+    # 点赞/评论/礼包已做完, 关掉后由调用方 launch_game_lnk() 把游戏调回前台。
+    wxcircle.close_wx()
     return ok
 
 

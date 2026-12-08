@@ -64,7 +64,15 @@ PLAN = """[dry] 计划:
 
 
 def popup_open(sc: kit.Screen) -> bool:
-    """弹窗是否真在场：X 主判据(0.95) + 美术轮换辅助判据(sweep_close ≥0.90)。"""
+    """弹窗是否真在场：标题(最强) / X 主判据(0.95) / 美术轮换辅助判据(sweep_close ≥0.90)。
+
+    ⭐ 2026-12-06 补标题判据: 广告层刚消失、弹窗还在淡入时 X 模板得分不到闸门
+      → 旧判据认为「弹窗被游戏收掉」→ **既不关弹窗、也不认业务页已回**，
+      弹窗留在首页盖住商城入口, 紧随其后的 free_sweep / free_gift 全挂
+      (logs/sweep_20261206-150330.log)。标题条实测正样本 1.000 / 无弹窗帧 0.364。
+    """
+    if sc.find(kit.STAMINA_TITLE, th=kit.STAMINA_TITLE_TH) is not None:
+        return True
     if sc.find("stamina_close", th=POPUP_TH) is not None:
         return True
     return sc.find("sweep_close", th=POPUP_AUX_TH) is not None
@@ -103,20 +111,13 @@ def close_popup(sc: kit.Screen) -> None:
     ⚠ 必须先过 popup_open 这道门(强判据)再点 X: _popup_x 的松阈值 0.88 在首页
     轮播假阳性帧上也会命中(0.897) —— 直接点就复发了「盲点首页」老 bug(自检②锁的)。
     点了之后复查, 还开着就换另一个 X 再点(丢点击重试)。
+
+    2026-12-06: 实现收敛到 kit.close_stamina_popup —— 判据换成标题条 stamina_title
+    (正样本 1.000 / 无弹窗帧 0.364) + X 双阈值 + 标题偏移兜底, 并且带重试;
+    只靠 X 模板时「弹窗淡入中」会漏判, 弹窗就会留在首页盖住商城入口。
     """
-    if not popup_open(sc):
-        return
-    first = _popup_x(sc)
-    if first is None:
-        return
-    sc.click(first, "关闭弹窗(收尾)")
-    kit.nap(0.8)
-    if not popup_open(sc):
-        return
-    second = sc.find("sweep_close", th=POPUP_AUX_TH) if first[0] < 730 \
-        else sc.find("stamina_close", th=POPUP_TH_LOOSE)
-    if second is not None:
-        sc.click(second, "关闭弹窗(收尾·备用X)")
+    # 2026-12-06: 收敛到 kit.close_stamina_popup（标题强判据 + X 重试 + 标题偏移兜底）。
+    kit.close_stamina_popup(sc)
 
 
 def one_round(sc: kit.Screen, idx: int) -> str:
@@ -150,8 +151,15 @@ def one_round(sc: kit.Screen, idx: int) -> str:
         log("「免费」按钮重现，本轮完成 ✓")
         return "ok"
     # 次数用尽: 入口已不存在 或 弹窗被游戏自己收掉(play_ad 的 'gone' 也归到 no_entry)
-    if res == "no_entry" or (not popup_open(sc) and kit.is_home(sc)):
-        log("没有「免费」入口 / 弹窗已被游戏收掉（次数用尽）→ 收尾")
+    if res == "no_entry":
+        log("没有「免费」入口（次数用尽）→ 收尾")
+        close_popup(sc)
+        return "exhausted"
+    # ⚠ 2026-12-06: 广告层刚消失时弹窗可能仍在淡入, 单帧读不到 → 等一拍再判,
+    #   否则会把「弹窗马上要出来」误判成「被游戏收掉」, 弹窗留在首页连坐后续用例
+    kit.nap(1.0)
+    if not popup_open(sc) and kit.is_home(sc):
+        log("弹窗已被游戏收掉（次数用尽）→ 收尾")
         close_popup(sc)
         return "exhausted"
     # 次数用尽(另一种形态, 2026-10-14 实测): 弹窗还在, 但「免费」已变灰
@@ -190,8 +198,11 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             break                                 # 异常 → 停
     kit.close_ad_page(sc)   # ⚠ 广告页必须先关: 否则 goto_home 找不到返回键、直接停手
                             #   （2026-10-14 实测: 一个广告连坐后面 4 个用例）
+    kit.nap(0.8)        # ⚠ 2026-12-06: 最后一轮若广告刚结束, 弹窗可能还在淡入 → 先等一拍
     close_popup(sc)     # ⚠ 没打满额度就退出时弹窗还开着(2026-10-10: 不压暗、stage_btn 满血,
                         #   is_home 照样判 True → 后续用例的商城入口全被盖住)
+    if popup_open(sc):  # 还开着 = 丢了点击 → 再关一次(kit 内部有重试)
+        close_popup(sc)
     log(f"完成: 成功 {ok} 轮" + ("（次数已用尽）" if exhausted else ""))
     return ok > 0 or exhausted      # 次数已用尽 = 正常结束, 不算未达成
 

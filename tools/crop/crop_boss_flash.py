@@ -27,6 +27,9 @@ from wb.bot import match_template  # noqa: E402
 # name -> (源截图, x, y, w, h, 说明)
 CROPS = {
     "boss_flash":         ("_diag_now.png",           201, 1384, 214, 68, "站内-闪击(橙)"),
+    # ⭐ 2026-11-09 站内按钮换皮: 「闪击」→「出击 ⚡x1」(815x1507 实帧归一后裁文字)
+    #   只裁「出击」两个字(不含 ⚡ 与 xN 次数), 次数变化不影响匹配
+    "boss_flash_v2":      ("_boss_flash_1109.png",     348, 1401,  85, 43, "站内-出击(换皮,橙)"),
     "boss_flash_go":      ("_boss6_afterflash.png",     259, 1109, 324, 76, "闪击对话框-闪击(确认)"),
     "boss_flash_close":   ("_boss6_afterflash.png",     730,  360,  46, 46, "闪击对话框-关闭X"),
     "boss_confirm_ok":    ("_boss10_afterconfirm.png",  459,  879, 236, 68, "钻石确认弹窗-确认(绿)"),

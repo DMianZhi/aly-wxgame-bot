@@ -95,8 +95,10 @@ def scene_exhausted_round(rp):
     sc = kit.open_screen(th=0.86, prefix="_fs_self")
     got = fs.one_round(sc, 1)
     clicks = list(rp.real_clicks)
+    # ⚠ 2026-12-06: 容差 8 → 12。夹具帧的客户区尺寸与基准(845x1521)一致, 但窗口
+    #   自适应/不同 DPI 下命中会平移 ~10px（新夹具帧实测 X=(726,414)）→ 8 太紧。
     near = [(x, y) for x, y in clicks
-            if abs(x - POPUP_CLOSE_XY[0]) <= 8 and abs(y - POPUP_CLOSE_XY[1]) <= 8]
+            if abs(x - POPUP_CLOSE_XY[0]) <= 12 and abs(y - POPUP_CLOSE_XY[1]) <= 12]
     # ⚠ 2026-10-14: one_round 返回值由 bool 改成 str('ok'|'exhausted'|'fail')，期望同步
     ok = (got == "exhausted") and len(clicks) == 1 and len(near) == 1
     return ok, f"one_round={got}（期望 exhausted）点击={clicks}（期望仅关闭键 {POPUP_CLOSE_XY}）"

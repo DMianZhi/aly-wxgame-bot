@@ -115,15 +115,24 @@ def wait_state(sc: kit.Screen, want, timeout: float = BACK_WAIT,
         kit.nap(interval)
 
 
-def claim_gift(sc: kit.Screen) -> bool:
-    """收掉「恭喜获得」覆盖层（点「领取」）。"""
-    b = sc.find("claim_btn", TH_GIFT)
-    if b is None:
-        log("  覆盖层里找不到「领取」(claim_btn)")
-        sc.shot("fail_gift_btn")
-        return False
-    sc.click(b, "领取(恭喜获得)")
-    return True
+def claim_gift(sc: kit.Screen, tries: int = 3) -> bool:
+    """收掉「恭喜获得」覆盖层（点「领取」，吞点击则重试，直到覆盖层消失）。
+
+    2026-11-23 实跑: 覆盖层进场动画期间 claim_btn 已 0.92+ 命中但触摸尚未生效,
+    首击被吞后干等 8s 无变化 → 被误判 stuck 中止(留证帧上「领取」钮清晰可见)。
+    → 改为「点后确认覆盖层消失，没消失就再点」(领取是免费动作，重试安全)。
+    """
+    for i in range(1, tries + 1):
+        b = sc.find("claim_btn", TH_GIFT)
+        if b is None:
+            return True                     # 覆盖层已不在 = 已收掉
+        sc.click(b, f"领取(恭喜获得){'' if i == 1 else f'(重试{i - 1})'}")
+        kit.nap(1.2)
+        if sc.find("claim_btn", TH_GIFT) is None:
+            return True
+    log(f"  覆盖层「领取」连点 {tries} 次仍未消失")
+    sc.shot("fail_gift_stuck")
+    return False
 
 
 def close_panel(sc: kit.Screen) -> bool:

@@ -116,11 +116,22 @@ def _close_popups(rect, dry: bool, times: int = 2) -> None:
 
 
 def _to_home(rect, dry: bool, tries: int = 4) -> bool:
-    """回首页(以 stage_btn 为首页标志, nav_home 在子页也会命中)。"""
+    """回首页(以 stage_btn 为首页标志, nav_home 在子页也会命中)。
+
+    ⚠ 2026-11-17: 从扫荡/闪击面板触发清理时, 关掉「背包已满」弹窗后脚下还站着
+      「快速扫荡」模态面板 —— 它把 stage_btn/nav_home 全挡住(nav_home 只剩 ~0.58),
+      旧版 4 次尝试全败 → 「未能回到首页, 清理中止」。现在每轮先试着关 sweep_close
+      (面板右上 X), 找不到再走 nav_home。
+    """
     for _ in range(tries):
         if _find("stage_btn", rect, 0.90):
             return True
         _close_popups(rect, dry, 1)
+        h = _find("sweep_close", rect, 0.93)   # 快速扫荡面板是 modal, 不关够不着首页
+        if h:
+            _click(h, rect, dry, "关闭快速扫荡面板")
+            time.sleep(1.1)
+            continue
         h = _find("nav_home", rect, 0.90)
         if h:
             _click(h, rect, dry, "首页")
@@ -293,31 +304,73 @@ def exp_synthesis(rect, log=print, dry: bool = False) -> bool:
     return True
 
 
-def clear_if_full(rect, log=print, dry: bool = False, force: bool = False) -> bool:
-    """检测到「背包已满」就按三步清理, 返回是否做过清理。
+def _close_bag_full(rect, dry: bool, log=print, tries: int = 3) -> bool:
+    """关掉「背包已满」弹窗, 返回弹窗是否确已关掉。
 
+    ⚠ 两种皮肤: 小弹窗 X 在固定坐标 POPUP_X; 大对话框(背包已满 501/500、
+      带「去合成/去售卖」按钮那种)的 X 在标题行右侧, 实测基准 (747,282)
+      (@2026-11-17 shots/_sweep_stage_normal_stop4.png 裁成 bag_full_x)。
+      旧代码只点 (746,240) → 点到标题栏上 → 弹窗没关 → _to_home 4 次全败
+      → 「清理中止」, 背包根本没清。
+      注意: 本函数的点击走 log 而不是 print —— sweep_stage 等 kit 用例里
+      print 不进日志, 之前排查时点了什么完全看不见(2026-11-17 教训)。
+    """
+    clicked = False
+    for i in range(1, tries + 1):
+        if not _find("bag_full", rect):
+            if clicked:
+                log(f"    背包已满弹窗已关闭(第{i}次确认)")
+                return True
+            # 一拍没命中不算数: force 模式(每日用例)多数日子根本没弹窗,
+            # 旧版此时返回 clicked=False → 上层当「关不掉」直接中止,
+            # 三步一步没跑还 code=0 假成功(2026-11-17~26 天天如此)。
+            # 弹窗可能在弹出动画中 → 两拍都不在才算「无需关闭」。
+            time.sleep(0.8)
+            if not _find("bag_full", rect):
+                log("    没有「背包已满」弹窗(两拍确认) → 无需关闭, 继续三步")
+                return True
+        hit = _find("bag_full_x", rect, 0.90)
+        if hit:
+            log(f"    大弹窗X=({hit[0]},{hit[1]}) s={round(hit[2], 3)}")
+            _click(hit, rect, dry, "关闭背包已满弹窗(大弹窗X)")
+        else:
+            log(f"    bag_full_x 未命中(第{i}次) → 回退 POPUP_X")
+            _click((POPUP_X[0], POPUP_X[1], 1.0), rect, dry, "关闭背包已满弹窗")
+        time.sleep(0.9)
+        clicked = True
+    gone = not _find("bag_full", rect)
+    log(f"    弹窗关闭{'成功' if gone else '失败(仍在场)'}")
+    return gone and clicked
+
+
+def clear_if_full(rect, log=print, dry: bool = False, force: bool = False):
+    """检测到「背包已满」就按三步清理。
+
+    返回: False = 没弹窗也没 force, 啥也没干;
+          'ok' = 三步跑完; 'abort:<原因>' = 清理中止(真值, 兼容
+          sweep_stage/clear_stamina/free_turn 的 `if clear_if_full(...)` 重试逻辑)。
     force=True 时跳过弹窗检测, 直接跑三步。结束时会把游戏带回首页。
     """
     if not force and not _find("bag_full", rect):
         return False
     log("检测到「背包已满」→ 开始清理(三步)")
-    if _find("bag_full", rect):
-        _click((POPUP_X[0], POPUP_X[1], 1.0), rect, dry, "关闭背包已满弹窗")
-        time.sleep(0.9)
+    if not _close_bag_full(rect, dry, log):
+        log("    「背包已满」弹窗关不掉, 清理中止")
+        return "abort:弹窗关不掉"
     if not _to_home(rect, dry):
         log("    未能回到首页, 清理中止")
-        return True
+        return "abort:未能回到首页"
     if not _to_warehouse(rect, dry):
         log("    未找到仓库入口, 清理中止")
         _to_home(rect, dry)
-        return True
+        return "abort:未找到仓库入口"
     equip_synthesis(rect, log, dry)
     sell_ores(rect, log, dry)
     exp_synthesis(rect, log, dry)
     _close_popups(rect, dry)
     _to_home(rect, dry)
     log("背包清理完成, 已回首页")
-    return True
+    return "ok"
 
 
 def main() -> None:
@@ -343,7 +396,10 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     if sc.dry:
         log("[dry] 计划: 仓库三步(白装合成 → 矿石出售 → 经验合成) → 回首页")
         return True
-    clear_if_full(sc.rect, log, dry=sc.dry, force=True)
+    st = clear_if_full(sc.rect, log, dry=sc.dry, force=True)
+    if st != "ok":
+        log(f"✗ 背包清理未达成({st}) → 如实报失败(code=1)")
+        return False
     return True
 
 

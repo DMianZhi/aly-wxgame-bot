@@ -446,7 +446,7 @@ def pick_s_row(sc: kit.Screen, visited: list[np.ndarray]) -> int | None:
         if s >= qa.SCROLL_MAX:
             break                            # 预算用完, 别再滚了
         roi = _list_roi(sc, img)
-        if cur and prev_ys and all(abs(a - b) <= 8 for a, b in zip(cur, prev_ys)):
+        if cur and prev_ys and all(abs(a - b) <= 8 for a, b in zip(cur, prev_ys, strict=False)):
             log("① 上滑后 S 行位置未变 → 列表已到底, 提前收工")
             return None
         if cur:

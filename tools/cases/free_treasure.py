@@ -25,7 +25,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from wb import bot as _bot  # noqa: E402
 from wb import kit  # noqa: E402
 from wb.kit import log  # noqa: E402
 import numpy as np  # noqa: E402
@@ -199,7 +198,28 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             f"{max(1, args.max or 1)} 个")
         return True
 
-    reveal_cards(sc)
+    hits0 = reveal_cards(sc)
+    if not hits0 and not sc.dry:
+        # 0 个 icon 先别认输(2026-11-20/23 各空跑一次, 无留证无法定因):
+        #   ① 可能有模态弹窗压住卡片 → 点通用 X 自救后重检
+        #   ② 再补一次上拖重检
+        #   ③ 仍无 → 留证 + 低阈值诊断, 分清「弹窗压住 / 分数掉线 / 真没有」
+        x = kit._popup_x(sc)
+        if x is not None:
+            log("检测到可能压住卡片的弹窗 → 点通用 X 关掉后重检")
+            sc.click(x, "关闭弹窗(通用 X)")
+            kit.nap(1.2)
+            hits0 = sc.find_all("treasure_free", th=TH_ICON)
+            log(f"关弹窗后免费 icon {len(hits0)} 个")
+        if not hits0:
+            log("仍无 icon → 补一次上拖重检")
+            sc.drag_up()
+            hits0 = sc.find_all("treasure_free", th=TH_ICON)
+            log(f"补拖后免费 icon {len(hits0)} 个")
+        if not hits0:
+            sc.shot("no_free_icon")
+            near = sc.find_all("treasure_free", th=0.75)
+            log(f"低阈值(0.75)诊断: {[(h[0], h[1], round(h[2], 3)) for h in near]}")
 
     consumed: list[int] = []
     for _ in range(max(1, args.max or 1)):

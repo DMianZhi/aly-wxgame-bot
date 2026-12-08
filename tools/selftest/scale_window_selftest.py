@@ -193,7 +193,7 @@ def case_find_all(_rp):
         bot.grab_window = real_grab
     got = sorted((h[0], h[1]) for h in hits)
     ok = len(hits) == 2 and all(abs(g[0] - w[0]) <= 3 and abs(g[1] - w[1]) <= 3
-                                for g, w in zip(got, want))
+                                for g, w in zip(got, want, strict=False))
     note = f"命中 {len(hits)} 处 {got}（期望 2 处 {want}；旧代码=同一处×4）"
     return ok, note
 

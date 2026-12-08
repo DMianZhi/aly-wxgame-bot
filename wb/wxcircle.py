@@ -50,6 +50,79 @@ def wait_screen(*, timeout: float = 25.0, th: float = 0.80, prefix: str = "wx_",
         time.sleep(1.0)
 
 
+def close_wx(*, dry: bool = False, timeout: float = 8.0) -> bool:
+    """关掉「微信游戏」顶层窗口（任务做完后不把第三方窗口留在桌面）。
+
+    ⚠ 该窗口与游戏同进程但 HWND 独立，WM_CLOSE 只关它自己；关完后游戏窗口
+      不一定在前台 → 调用方之后照常走 launch_game_lnk() 回游戏。
+    没有窗口时幂等返回 True。
+    """
+    rect = find_window()
+    if rect is None:
+        return True
+    kit.log(f"关闭微信游戏窗口 {rect}")
+    ok = _bot.close_window(rect, timeout=timeout, dry=dry)
+    if not ok and not dry:
+        # ⚠ 2026-11-29 实测: 「微信游戏」容器**无视 WM_CLOSE/SC_CLOSE/WM_QUIT**(2026-11-29
+        #   实跑 close_wx 失败), 但 UIA 能枚举出它的「关闭」按钮(右上 (2170,173)-(2251,230))
+        #   → Invoke 直接生效。注意: 该窗的「关闭」是**隐藏**不是销毁(IsWindow 仍在但
+        #   不可见) —— 微信容器窗的固有行为, 视为关掉。
+        kit.log("WM_CLOSE 未生效 → UIA「关闭」按钮兜底")
+        ok = _close_by_uia(rect)
+    if not ok and not dry:
+        kit.log("UIA 未关掉 → 置前点窗口 X 兜底")
+        ok = _close_by_x(rect)
+    if not ok:
+        kit.log("[warn] 微信游戏窗口未关掉")
+    return ok
+
+
+def _close_by_uia(rect) -> bool:
+    """用 UIA 找到「微信游戏」窗口的「关闭」按钮并 Invoke(无需前台/可见)。"""
+    import ctypes
+    import time
+
+    try:
+        from pywinauto import Desktop
+    except ImportError:
+        return False
+    u32 = ctypes.windll.user32
+    try:
+        w = Desktop(backend="uia").window(handle=rect.hwnd)
+        for c in w.descendants(control_type="Button"):
+            if c.window_text() == "关闭":
+                c.invoke()
+                time.sleep(2.0)
+                return (not u32.IsWindow(rect.hwnd)
+                        or not u32.IsWindowVisible(rect.hwnd))
+    except Exception:                                    # noqa: BLE001
+        return False
+    return False
+
+
+def _close_by_x(rect) -> bool:
+    """置前后点「微信游戏」窗口自身的 X(右上, y≈56)。只关自己, 不影响游戏。"""
+    import ctypes
+    import time
+
+    import pyautogui
+
+    u32 = ctypes.windll.user32
+    u32.ShowWindow(rect.hwnd, 9)                     # SW_RESTORE
+    u32.SetWindowPos(rect.hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002)
+    time.sleep(0.4)
+    u32.SetWindowPos(rect.hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002)
+    u32.SetForegroundWindow(rect.hwnd)
+    time.sleep(0.6)
+    if u32.GetForegroundWindow() != rect.hwnd:
+        return False                                 # 抢不到前台, 不盲点
+    pt = ctypes.wintypes.POINT(0, 0)
+    u32.ClientToScreen(rect.hwnd, ctypes.byref(pt))
+    pyautogui.click(pt.x + rect.w - 36, pt.y + 56)   # 窗口自身的 X(右上)
+    time.sleep(2.0)
+    return not u32.IsWindow(rect.hwnd) or not u32.IsWindowVisible(rect.hwnd)
+
+
 def launch_game_lnk(path: str = LNK_PATH) -> bool:
     """触发桌面快捷方式把游戏窗口调回前台；返回快捷方式是否存在。"""
     if not os.path.exists(path):

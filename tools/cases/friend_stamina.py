@@ -43,6 +43,7 @@ BADGE = _bot.measured_rect(590, 1358, 62, 56, (812, 1518))
 BADGE_MIN = 200      # 红像素 > 200 判定「有角标」（实测有=917 / 无=0）
 POP_WAIT = 6.0       # 点完等回礼弹窗的最长秒数（实测 1.2s 内出现）
 BACK_WAIT = 8.0      # 点确认/返回后等页面稳定的最长秒数
+ENTER_WAIT = 3.0     # 点小人 icon 后等好友页出现的最长秒数（转场比 1.1s 慢时会吞帧）
 CLICK_TRIES = 3      # 丢点击重试上限（重试前必查角标，不会重复白点）
 
 HOME, FRIEND, GIFT, UNKNOWN = "HOME", "FRIEND", "GIFT", "?"
@@ -138,11 +139,26 @@ def enter_friend(sc: kit.Screen) -> bool:
             return False
         e = sc.find("friend_btn", TH)      # 走到这里只能是首页
         if e is None:
-            log("首页找不到小人 icon(friend_btn)")
-            sc.shot("fail_friend_entry")
-            return False
+            # ⭐ 2026-11-05 (logs/friend_20261105-100700.log): 判层拿到的是**转场中间帧** ——
+            #   首页左滑退场时，左侧的小人 icon 先滑出画面，而底部 stage_btn 还在
+            #   → 这一拍判成 HOME 却找不到入口，旧代码直接判死；而留证
+            #   _friend_fail_friend_entry.png 里明明已经是好友页(fr_counter 0.938/fr_onekey 0.989)。
+            #   → 先轮询等转场结束，再重取页面标志，别拿一张过期帧定生死。
+            if wait_state(sc, FRIEND, BACK_WAIT) == FRIEND:
+                log("转场完成后已在好友页")
+                return True
+            if state(sc) != HOME:          # 转场后落到别的页(弹窗等) → 回到循环顶部重新判
+                continue
+            e = sc.find("friend_btn", TH)
+            if e is None:
+                log("首页找不到小人 icon(friend_btn)")
+                sc.shot("fail_friend_entry")
+                return False
         sc.click(e, f"小人 icon(好友入口){'' if i == 0 else f'(第{i + 1}次)'}")
-        kit.nap(1.1)          # 让页面切过去，下一圈再判层（丢点击也能自愈重试）
+        # 点完**轮询**等页面切过去（旧版 nap(1.1)+单帧：转场慢于 1.1s 就拿到中间帧）
+        if wait_state(sc, FRIEND, ENTER_WAIT) == FRIEND:
+            return True
+        kit.nap(0.4)          # 没进 → 下一圈重新判层（丢点击也能自愈重试）
     log(f"进好友页失败(停在 {state(sc)})")
     sc.shot("fail_enter_friend")
     return False

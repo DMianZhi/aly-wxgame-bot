@@ -34,7 +34,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
 from wb import battle, kit  # noqa: E402
@@ -406,15 +405,18 @@ def one_station(sc: kit.Screen, key: str) -> int:
         if done + skipped >= BOSS_TOTAL:
             break
         # ---- 切到下一个(按当前方向): 名条必须变化, 否则当丢点击重试 ----
+        # ⚠ forward 是循环变量，且本轮内可能被翻转后再调用 → 必须**动态**读，
+        #   别改成默认参数绑定（2026-12-08 整理时踩过：改完 walk 只扫 1 场）。
         def _arrow_xy() -> tuple[int, int]:
-            x, y = ARROW_RIGHT if forward else ARROW_LEFT
+            x, y = ARROW_RIGHT if forward else ARROW_LEFT  # noqa: B023
             return x, y
 
         def _switch_step(tag: str) -> bool:
             """点一次方向箭头(基准坐标), 名条变了才算切成功。"""
             ax, ay = _arrow_xy()
             before2 = name_roi(sc)
-            sc.click_base(ax, ay, f"切换→{'下一' if forward else '上一'}boss({tag})")
+            sc.click_base(ax, ay,
+                          f"切换→{'下一' if forward else '上一'}boss({tag})")  # noqa: B023
             nap(SWITCH_WAIT)
             if name_changed(sc, before2):
                 return True

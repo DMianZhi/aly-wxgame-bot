@@ -54,7 +54,7 @@ def case_layers(rp):
     sc = _sc()
     bad = []
     want = [fs.HOME, fs.FRIEND, fs.GIFT, fs.FRIEND]
-    for i, (f, exp) in enumerate(zip(LAYERS, want)):
+    for i, (f, exp) in enumerate(zip(LAYERS, want, strict=False)):
         rp.idx = i
         got = fs.state(sc)
         print(f"  [{'ok  ' if got == exp else '!!  '}] {f:28s} -> {got:7s} (期望 {exp})")
@@ -66,7 +66,7 @@ def case_layers(rp):
     print(f"  [{'ok  ' if all(v is not None for v in on_gift.values()) else '!!  '}]"
           f" 弹窗帧上 fr_counter={on_gift['fr_counter']} fr_onekey={on_gift['fr_onekey']}"
           f" —— 两者都命中却仍判成 GIFT")
-    for i, (f, exp) in enumerate(zip([PG, CAP, GIFT], [True, False, False])):
+    for i, (f, exp) in enumerate(zip([PG, CAP, GIFT], [True, False, False], strict=False)):
         rp.idx = [H, PG, GIFT, CAP].index(f)
         got = fs.has_badge(sc)
         print(f"  [{'ok  ' if got == exp else '!!  '}] 红角标 {f:28s} -> {got} (期望 {exp})")

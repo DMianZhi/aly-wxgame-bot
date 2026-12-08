@@ -9,7 +9,7 @@
     ④ **压暗免疫(上限内)**: 面板态 + 上限内 → 仍须判 False
        —— 与③成对：只测「面板=超上限」会漏掉「面板态把正常态也算成超上限」的假阳
           （这正是每轮回读的判据，漏了会一直扫不停 → 实跑过冲 175→70）
-    ⑤ **不超就不动**: 上限内首页帧回放 → run() 返回 True 且**零点击**
+    ⑤ **已在目标区间就不动**: 14/120 首页帧回放 → run() 返回 True 且**零点击**
     ⑥ **硬约束**: 用例源码里不存在对 sweep_double（双倍奖励）的 click
        —— 用户口径「没有看广告双倍奖励」，这条是回归护栏（改坏了立刻红）
 
@@ -46,6 +46,7 @@ from tools.cases import clear_stamina as cs  # noqa: E402
 
 OVER = "_csstest_pill_over_home.png"        # 首页 超上限（亮黄 0.4671）
 OK = "_csstest_pill_ok_home.png"          # 首页 上限内（暗棕 0.1194）
+LOW = "_fs_home_after_ad.png"            # 首页 14/120 —— 已在「10~20」目标区间（新口径）
 PANEL = "_csstest_panel_over.png"         # 面板态 超上限（压暗 0.4759）
 PANEL_OK = "_csstest_panel_ok.png"        # 面板态 上限内（压暗 0.1452）
 OK_FRAC_MAX = 0.18                        # 上限内黄占比上界（实测 0.1194~0.1452，阀值 0.20）
@@ -99,7 +100,11 @@ def scene_panel(rp):
 
 
 def scene_noop(rp):
-    """⑤ 不超就不动：整条用例在上限内首页上应当**一次都不点**。"""
+    """⑤ 已在目标区间就不动：体力 14/120 时应当**一次都不点**。
+
+    ⭐ 2026-12-06 口径改为「清到只剩 10~20」后，判据从「药丸亮黄」换成读数值
+      （wb/stamnum.py）→ 用一帧 14/120 的首页真帧锁住「已在区间就零点击」。
+    """
     sc = kit.open_screen(th=0.86, prefix="_cs_self")
     res = cs.run(sc, kit.Args())
     clicks = list(rp.real_clicks)
@@ -124,6 +129,6 @@ if __name__ == "__main__":
         ("② 上限内真帧(首页) → over_cap=False", [OK], scene_ok),
         ("③ 面板压暗态 + 超上限 → 仍判 True", [PANEL], scene_panel),
         ("④ 面板压暗态 + 上限内 → 仍判 False(盲区回归)", [PANEL_OK], scene_panel_ok),
-        ("⑤ 不超上限 → 零点击", [OK], scene_noop),
+        ("⑤ 已在 10~20 区间 → 零点击", [LOW], scene_noop),
         ("⑥ 硬约束：绝不点双倍奖励", [], scene_no_ad),
     ])

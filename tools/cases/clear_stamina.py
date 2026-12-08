@@ -1,30 +1,38 @@
 #!/usr/bin/env python
-"""用例: 体力清空（体力超上限 → 用「4星材料」扫荡花掉，**不看**双倍广告）。
+"""用例: 体力清空（清到只剩 10~19 点，**不看**双倍广告）。
 
-规则（用户口径，2026-10-13）
-    体力 > 120 → 扫荡「4星材料」把超出的部分花掉；回到 120 以内即停。
+规则（用户口径，2026-12-06 更新）
+    每天一律清到只剩 **10~20 点**：体力 > 20 就继续扫「4星材料」，
+    4星材料扫不动了自动降级「5星材料」；剩余 <= 20 即收工。
+    ⚠ 单次扫荡固定跳 10 或 15 点，落点可能是 10~20 之间的任意值（19/20 都算达标）。
+    起始体力本来就 < 20 → 什么都不点。
     ⚠ **绝不点「双倍奖励」** —— 那是「看广告换双倍」，本用例明确不要广告。
+    ⚠ 每轮只挑「**掉 2 个材料**」的关卡行（每行 3 格：1 经验 + 2/3 材料）。
+
+为什么要读体力数字（2026-12-06 这次改造的核心）
+    旧版只判「药丸是否亮黄（体力 > 120）」，回到 120 内就停 —— 会留下 100 多点，
+    用户要求「只留 10+」。现在改走 `wb/stamnum.py`：读顶栏「N/120」的真实数值
+    （白色字形二值化，扫荡面板压暗也能读），每轮按「剩余 - 本轮消耗 >= 10」
+    决定要不要再扫，避免从 15 一轮掉到 3。
+    消耗值直接读扫荡按钮上的「⚡10 / ⚡15」（`templates/stamcost_*.png`）：
+    当前剩余只够 10 点时，只接受消耗 10 的行，扫完正好落在 10~19。
 
 链路
-    首页 --读药丸底色(亮黄=超上限)--> 超? → 闯关模式 --(stage_sweep 快速扫荡)-->
-    扫荡面板 → 普通模式 → 「4星材料」页签 → 选材料(默认 auto=计数最少)   ← **只做一次**
-    → 【循环】在面板里挑一行「**掉 2 个材料**」的关卡（每行 3 格: 1 经验 + 2/3 材料）
-            → 点它那行的「扫荡」→ 弹层上出现「双倍奖励」**不点**
-            → 点空白(420,620)快速关掉「扫荡完成」弹层（拿普通奖励）
-            → **面板里就地回读药丸底色** → 仍亮黄 → 再来一轮；暗棕 → 收工
-            → 4星材料扫不动了（无可扫行）→ 自动降级到「5星材料」继续
+    首页 --读体力数字--> >19? → 闯关模式 --(快速扫荡)--> 面板
+    → 普通模式 → 4星材料页签 → 选材料(auto=计数最少)   ← **只做一次**
+    → 【循环】挑「掉 2 材料 + 消耗不超过剩余-10」的行 → 点该行「扫荡」
+            → 弹层上出现「双倍奖励」**不点** → 点空白(420,620)关弹层
+            → 剩余 -= 消耗；剩余 < 20 → 收工
+            → 4星材料没有可扫行 → 降级 5星材料
     → 收尾: 关面板 → 回首页
 
-⚠ 「只掉 1 个材料」的行不扫：行内材料槽在第 2/3 格——**两格都有图标才算 2 材料**，
-   第 3 格是空的 = 只掉 1 个材料 → 跳过。空槽用纹理σ判：真样本（第94关·贴身侍卫）
-   空槽 σ=3/μ=38 vs 有图标 σ=57/μ=91，阈值 σ≥45 & μ≥55 余量极大。
-
-判据: wb/stamina.py（药丸区黄像素占比 ≥0.20 = 超上限；实测 0.49 vs 0.05）
-⚠ 恰好在 120 时药丸也黄 → 会多扫一轮（≈10 体力过冲），见 wb/stamina.py 说明。
-⭐ **不为了读数而关面板**（2026-10-13 按用户反馈提速）：判据只用色相+饱和度，
-   面板压暗（~0.26 倍亮度）读出来一模一样 → 一轮只剩「点扫荡 + 关弹层 + 读底色」。
-   摆上下文（模式/页签/选材料）**整轮只做一次**，不进热路径。
-⚠ 面板被误关 / 「背包已满」盖住面板 → 兜底重进（只在异常时触发，不拖慢正常轮）。
+判据
+    - 体力数值: wb/stamnum.py（白字掩膜 + 列投影切分 + 字模匹配；压暗免疫）
+    - 单次消耗: 按钮右侧「⚡10/⚡15」模板（区分度实测 1.00 vs 0.85）
+    - 「只掉 1 个材料」的行不扫（材料槽纹理 σ/μ 判空，见 mats_in_row）
+    ⚠ 读不出体力数值时**不盲扫**：先回首页再读一次，仍失败就停手报错。
+    ⚠ 读数与推算（上一轮 - 本轮消耗）不一致时以推算为准并记日志：
+      顶栏字模缺字形（如 8）时会读错，推算链路不受影响。
 
 用法
     uv run python tools/cases/clear_stamina.py [--max N] [--dry]
@@ -40,13 +48,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from wb import bot as _bot  # noqa: E402
 from wb import kit  # noqa: E402
-from wb import stamina as stam  # noqa: E402
+from wb import stamnum  # noqa: E402
 from wb.kit import log  # noqa: E402
 from tools.cases import sweep_stage as sw  # noqa: E402
 from tools.cases.sweep_stage import TAB_SLOT_TOL, _selected_tab_center  # noqa: E402
 from tools.cases.clear_bag import clear_if_full  # noqa: E402   # 背包满自动清理
 
-MAX_ROUNDS = 30          # 过冲保护：一轮 10~15 体力，30 轮够清 ~450
+TARGET_LO = 10           # 目标下限：至少留 10 点
+TARGET_HI = 21           # 目标上限：<=20 即达标（10~20；扫荡整跳 10/15，可能正好停在 20）
+MAX_ROUNDS = 40          # 过冲保护：一轮 10~15 体力，40 轮够清 ~550
 STAR_FIRST = 4           # 用户口径：先扫 4星材料，没了再降级到 5星
 MAT = "auto"             # 材料类型：读 4 个计数取**真正最少**（沿用项目口径）
 
@@ -59,18 +69,53 @@ MAT_SLOT_DX = (-360, -253)
 SLOT_SIGMA = 45.0        # 槽内有图标：纹理标准差（实测有图标 47~73 / 空槽与背景 ≤42）
 SLOT_MEAN = 55.0         # 兼顾不能太暗（实测有图标 67~123）
 
-PLAN = """[dry] 计划:
-  1) 读顶部体力药丸底色 → 亮黄 = 体力超上限(>120)
-  2) 不超 → 直接结束（什么都不点）
-  3) 超 → 闯关模式 → 快速扫荡面板 → 普通模式 → 4星材料页签 → 选材料(auto=计数最少)
-  4) 【循环】挑一行「掉 2 个材料」的关卡（第 1 格经验 + 第 2/3 格材料，两个格子都要有图标）
-     → 点它那行的「扫荡」→ 「双倍奖励」**不点**（不看广告）
-     → 点空白(420,620)快速关「扫荡完成」弹层 → 面板内就地回读药丸底色
-     → 仍亮黄 → 再来一轮；变暗棕(≤120) → 收工
-  5) 4星材料没有可扫的行 → 自动降级到 5星材料继续
-  上限 30 轮；无可用「扫荡」按钮(次数耗尽/体力不足) → 收工
-  收尾: 关面板 → 回首页"""
+# 扫荡按钮上的体力消耗（⚡10 / ⚡15）
+COST_TH = 0.90           # 实测同形 1.00 / 异形 ≤0.85
+COST_FALLBACK = 15       # 认不出消耗时按最大值保守处理
+_COST_TPL: dict[str, "cv2.Mat | None"] = {}
 
+TPL_DIR = Path(__file__).resolve().parents[2] / "templates"
+
+PLAN = """[dry] 计划:
+  1) 读顶部体力数字（如 145/120）
+  2) 体力 < 20 → 直接结束（已只剩 10 多）；否则：
+  3) 闯关模式 → 快速扫荡面板 → 普通模式 → 4星材料页签 → 选材料(auto=计数最少)
+  4) 【循环】挑「掉 2 个材料」且「消耗不超过 剩余-10」的行（优先消耗 10）
+     → 点它那行的「扫荡」→ 「双倍奖励」**不点**（不看广告）
+     → 点空白(420,620)关「扫荡完成」弹层 → 剩余 -= 消耗
+     → 剩余 < 20 → 收工；4星扫不动 → 降级 5星
+  5) 收尾: 关面板 → 回首页
+  目标: 停下时剩余 10~20 点（整跳 10/15）"""
+
+def _cost_tpl(name: str):
+    if name not in _COST_TPL:
+        p = TPL_DIR / f"{name}.png"
+        _COST_TPL[name] = cv2.imread(str(p)) if p.exists() else None
+    return _COST_TPL[name]
+
+def row_cost(img, bx: float, by: float) -> int | None:
+    """读这一行「扫荡」按钮上的体力消耗（10/15）；认不出返回 None。
+
+    几何: 按钮命中中心右侧剪一块（基准尺度 dx +64..+114 / dy -30..+5），
+    resize 到固定 100x70 后与两个模板比对 —— 位置与缩放都相对按钮，免疫窗口尺寸。
+    """
+    H, W = img.shape[:2]
+    sx, sy = W / 845, H / 1521
+    x0, x1 = int(bx + 64 * sx), int(bx + 114 * sx)
+    y0, y1 = int(by - 30 * sy), int(by + 5 * sy)
+    roi = img[max(0, y0):y1, max(0, x0):x1]
+    if roi.size == 0:
+        return None
+    roi = cv2.resize(roi, (100, 70))
+    best, bscore = None, 0.0
+    for val, nm in ((10, "stamcost_10"), (15, "stamcost_15")):
+        tpl = _cost_tpl(nm)
+        if tpl is None or tpl.shape != roi.shape:
+            continue
+        s = float(cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)[0][0])
+        if s > bscore:
+            best, bscore = val, s
+    return best if bscore >= COST_TH else None
 
 def select_tab(sc: kit.Screen, stars: int) -> bool:
     """切到指定星级的材料页签（复用 sweep_stage 的槽位 + 几何判据）。"""
@@ -87,13 +132,8 @@ def select_tab(sc: kit.Screen, stars: int) -> bool:
     log(f"切 {stars}星材料页签 → {'成功' if ok else '未确认(几何)'}")
     return ok
 
-
 def mats_in_row(img, bx: float, by: float) -> int:
-    """这行的 2 个材料槽里几个真摆了图标（空槽 = 不掉这个材料）。
-
-    槽位是**相对扫荡按钮中心**的固定偏移；用纹理标准差(σ)判「有没有图标」——
-    图标是彩色贴图(σ 47~73)，空槽/面板底是平的(σ ≤42)。
-    """
+    """这行的 2 个材料槽里几个真摆了图标（空槽 = 不掉这个材料）。"""
     H, W = img.shape[:2]
     s = int(84 * W / 812)                 # 取样框尺寸（基准尺度换算）
     n = 0
@@ -108,45 +148,36 @@ def mats_in_row(img, bx: float, by: float) -> int:
             n += 1
     return n
 
+def pick_row(sc: kit.Screen, remain: int):
+    """挑一行来扫：掉 2 个材料 + 消耗不会让剩余跌破 TARGET_LO。
 
-def pick_row(sc: kit.Screen):
-    """挑一行来扫：只要掉 2 个材料的行（返回 (按钮命中, 说明)）。"""
+    返回 (按钮命中, 消耗, 说明)。优先消耗小的（更贴目标），消耗相同时按 y 从上到下。
+    """
     hits = sc.find_all("sweep_btn", sw.SWEEP_TH, max_hits=6)
     if not hits:
         log("没有可用的「扫荡」按钮（次数耗尽 / 体力不足）")
-        return None, "no_sweep"
-    img = sc.grab()                       # 一次取帧，逐行切槽位（省截图）
+        return None, None, "no_sweep"
+    img = sc.grab()                       # 一次取帧，逐行切槽位/读消耗（省截图）
+    cands = []
     for h in sorted(hits, key=lambda t: t[1]):
         n = mats_in_row(img, h[0], h[1])
-        if n >= 2:
-            return h, "ok"
-        log(f"跳过一行: 只有 {n} 个材料槽有图标（y={int(h[1])}）")
-    return None, "one_material_only"
-
-
-def over_cap_stable(sc: kit.Screen, tries: int = 3, gap: float = 0.8) -> bool | None:
-    """面板里回读体力是否超上限，并要求**连续两次一致**才采信。
-
-    ⚠ 为什么要稳定化（2026-10-13 实跑发现过冲）: 一次实跑从 175 扫到 **70**
-      （理论应停在 120 附近），怀疑「关掉扫荡完成弹层”的瞬间顶栏数字还没刷新 →
-      读到的是上一轮的旧值(仍超上限) → 多扫了好几轮。
-      这里先读一次、隔 gap 再读一次，不一致就继续确认（最多 tries 次）；
-      **宁可多等一会儿，也不要因为读旧值而多扫**。
-    """
-    prev = stam.over_cap(sc)
-    if prev is None:
-        return None
-    for _ in range(max(1, tries) - 1):
-        kit.nap(gap)
-        cur = stam.over_cap(sc)
-        if cur is None:
-            return None
-        if cur == prev:
-            return cur
-        log(f"体力读数在跳变（{prev} → {cur}，疑似结算未刷新）→ 再确认")
-        prev = cur
-    return prev
-
+        if n < 2:
+            log(f"跳过一行: 只有 {n} 个材料槽有图标（y={int(h[1])}）")
+            continue
+        cost = row_cost(img, h[0], h[1])
+        if cost is None:
+            cost = COST_FALLBACK
+            log(f"y={int(h[1])} 消耗认不出 → 按 {COST_FALLBACK} 保守处理")
+        cands.append((cost, h))
+    if not cands:
+        return None, None, "one_material_only"
+    cands.sort(key=lambda t: (t[0], t[1][1]))
+    for cost, h in cands:
+        if remain - cost >= TARGET_LO:
+            return h, cost, "ok"
+    costs = ",".join(str(c) for c, _ in cands)
+    log(f"剩余 {remain} 点：所有可扫行（消耗 {costs}）扫了都会低于 {TARGET_LO} → 收工")
+    return None, None, "no_affordable"
 
 def setup(sc: kit.Screen, stars: int) -> bool:
     """进面板并把上下文摆好（普通模式 + 指定星级材料页签 + 选材料）——**整轮只做一次**。"""
@@ -161,30 +192,35 @@ def setup(sc: kit.Screen, stars: int) -> bool:
     select_tab(sc, stars)       # 选材料可能误碰页签 → 复查一次
     return True
 
+def read_stamina(sc: kit.Screen, tries: int = 2, gap: float = 0.6):
+    """读体力数值（面板态可读）；读不到重试。返回 stamnum 的 dict 或 None。"""
+    for i in range(max(1, tries)):
+        r = stamnum.read(sc)
+        if r is not None:
+            return r
+        if i + 1 < tries:
+            kit.nap(gap)
+    return None
 
-def one_round(sc: kit.Screen, idx: int, stars: int) -> tuple[str, int]:
-    """一轮 = 挑「掉 2 个材料」的行 → 点扫荡 → 快速关弹层（**不点双倍**）。
-
-    面板原地不动（读数压暗免疫）。返回 (状态, 星级)：状态 ok / no_sweep /
-    one_material_only / no_panel。
-    """
-    log(f"—— 第 {idx} 轮（{stars}星材料）——")
+def one_round(sc: kit.Screen, idx: int, stars: int, remain: int):
+    """一轮 = 挑行 → 点扫荡 → 关弹层（**不点双倍**）。返回 (状态, 星级, 本轮消耗)。"""
+    log(f"—— 第 {idx} 轮（{stars}星材料，剩余 {remain}）——")
     if sc.find("sweep_close", 0.93) is None:        # 面板被误关 → 交回 run 重进
-        return "no_panel", stars
+        return "no_panel", stars, 0
     if clear_if_full(sc.rect, log, dry=sc.dry):     # 「背包已满」会盖住面板
         log("背包已满 → 已自动清理，重进面板")
-        return "no_panel", stars
-    row, why = pick_row(sc)
+        return "no_panel", stars, 0
+    row, cost, why = pick_row(sc, remain)
     if row is None and stars < 5:                   # 4星扫不动了 → 降级 5星
-        log("4星材料没有可扫的行了 → 换 5星材料")
+        log(f"4星材料不可用({why}) → 换 5星材料")
         if select_tab(sc, 5):
             sw.select_material(sc, MAT)
             select_tab(sc, 5)
             stars = 5
-            row, why = pick_row(sc)
+            row, cost, why = pick_row(sc, remain)
     if row is None:
-        return why, stars
-    sc.click(row, f"扫荡（{stars}星材料·掉 2 材料的行）")
+        return why, stars, 0
+    sc.click(row, f"扫荡（{stars}星材料·掉 2 材料·消耗 {cost}）")
 
     # 结算弹层:「双倍奖励」可能在场，但**绝不点它**（点了就是看广告）
     done = sc.wait(sw.OVERLAY_SIG, 10.0, th=sw.DONE_TH)
@@ -195,21 +231,19 @@ def one_round(sc: kit.Screen, idx: int, stars: int) -> tuple[str, int]:
         if idx == 1:
             sc.shot("overlay_double")   # 留证: 弹层上确实有「双倍奖励」而我们没点
     sw.close_overlay(sc)                # 点空白快速关弹层（通常 1 次就收）
-    return "ok", stars
-
+    return "ok", stars, cost
 
 def run(sc: kit.Screen, args: kit.Args) -> bool:
     rounds = min(max(1, args.n_times(MAX_ROUNDS)), MAX_ROUNDS)
 
     if sc.dry:
-        st = stam.state(sc)
-        log(f"[dry] 当前体力药丸={st}（over=亮黄超上限 / ok=暗棕上限内 / unknown=认不出）")
-        if st == "over":
-            log(f"[dry] 会进扫荡面板扫 4星材料 ×最多 {rounds} 轮，**不看双倍广告**")
-        elif st == "ok":
-            log("[dry] 体力在上限内 → 实跑时什么都不点")
+        st = read_stamina(sc)
+        if st is None:
+            log("[dry] 读不到体力数值（不在首页 / 字模缺字形）→ 实跑会先回首页再试")
         else:
-            log("[dry] 认不出药丸（不在首页?）→ 实跑时会先回首页再判")
+            log(f"[dry] 当前体力 {st['cur']}/{st['cap']} → "
+                + ("已只剩 10 多，实跑什么都不点" if st["cur"] < TARGET_HI
+                   else f"实跑会扫到剩 {TARGET_LO}~{TARGET_HI - 1} 点，**不看双倍广告**"))
         return True
 
     if sc.find("sweep_close", 0.93) is not None:   # 上次没关干净(探针/异常退出) → 先关面板
@@ -217,67 +251,79 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         sw.close_panel(sc)
         kit.nap(1.2)
     kit.goto_home(sc)
-    over = stam.over_cap(sc)
-    log(f"起始: 体力超上限 = {over}")
-    if over is None:
-        log("读不到体力药丸（入口未命中/取帧失败），退出")
+
+    st = read_stamina(sc, tries=3, gap=0.8)
+    if st is None:
+        log("读不到顶部体力数值（字模缺字形/入口未命中）→ 不盲扫，退出")
+        sc.shot("clear_stamina_unreadable")
         return False
-    if not over:
-        sc.shot("pill_ok")                  # 夹具: 上限内（暗棕）首页真帧
-        log("体力在上限内(≤120)，无需清理 → 什么都不点")
+    remain, cap = st["cur"], st["cap"]
+    log(f"起始: 体力 {remain}/{cap}（目标剩余 {TARGET_LO}~{TARGET_HI - 1}）")
+    if remain < TARGET_LO:
+        log(f"体力已低于 {TARGET_LO} → 不再扫（扫了会继续掉）")
         return True
-    sc.shot("pill_over")                    # 夹具: 超上限（亮黄）首页真帧
+    if remain < TARGET_HI:
+        log(f"体力已在 {TARGET_LO}~{TARGET_HI - 1} 区间 → 什么都不点")
+        return True
 
     stars = STAR_FIRST
     if not setup(sc, stars):
         log("无法进入/摆好快速扫荡面板，退出")
         return False
-    sc.shot("panel")                        # 夹具: 面板态（读数须与首页一致 = 压暗免疫）
+    sc.shot("panel")                        # 夹具: 面板态
 
     ok, reason = 0, "max_rounds"
     for i in range(1, rounds + 1):
-        r, stars = one_round(sc, i, stars)
+        r, stars, cost = one_round(sc, i, stars, remain)
         if r == "no_panel":                 # 面板被误关/背包满 → 重进后重试本轮
             log("面板不在场 → 重进")
             if not setup(sc, stars):
                 reason = "no_panel"
                 break
-            r, stars = one_round(sc, i, stars)
+            r, stars, cost = one_round(sc, i, stars, remain)
         if r != "ok":
             reason = r
             break
         ok += 1
-        over = over_cap_stable(sc)          # ⭐ 面板里就地回读（压暗免疫 + 稳定确认）
-        log(f"第 {i} 轮后回读: 超上限={over}")   # 定位过冲用（实跑凭这行看清何时该停）
-        if over is None:
-            reason = "unreadable"
+        remain -= cost
+        # 校验: 读数应等于推算（推算是主判据, 读数用来发现字模/链路异常）
+        chk = read_stamina(sc, tries=1)
+        if chk is None:
+            log(f"第 {i} 轮后回读失败 → 以推算为准: 剩余 {remain}")
+        elif chk["cur"] != remain:
+            log(f"⚠ 回读 {chk['cur']} ≠ 推算 {remain} → 以推算为准（字模可能缺字形）")
+        else:
+            log(f"第 {i} 轮后: 剩余 {remain}（回读一致）")
+        if remain < TARGET_LO:
+            log(f"⚠ 剩余 {remain} 已低于 {TARGET_LO}（本轮消耗 {cost}，无法再细分）")
+            reason = "overshoot"
             break
-        if not over:
-            reason = "reached_cap"
+        if remain < TARGET_HI:
+            reason = "reached_target"
             break
-        kit.nap(0.6)
+        kit.nap(0.4)
 
-    log(f"完成: 扫荡 {ok} 轮，停止原因={reason}")
-    if reason == "reached_cap":
-        sc.shot("pill_ok")                  # 夹具: 清完后回到上限内
+    log(f"完成: 扫荡 {ok} 轮，剩余 {remain} 点，停止原因={reason}")
     sc.shot("clear_stamina_final")
     sw.close_panel(sc)                      # 面板不关掉，goto_home 够不到返回箭头
     if not args.no_back:
         kit.goto_home(sc)
 
-    if reason in ("reached_cap", "max_rounds") and ok > 0:
-        log(f"已把体力清回上限内（共扫 {ok} 轮）")
+    if TARGET_LO <= remain < TARGET_HI:
+        log(f"已达目标：剩余 {remain} 点（{TARGET_LO}~{TARGET_HI - 1}）")
         return True
-    if ok == 0:
-        log(f"一轮都没扫成（{reason}）→ 体力仍在超上限")
+    if reason == "max_rounds":
+        log(f"⚠ 跑满 {rounds} 轮仍未清到目标（剩余 {remain}）")
         return False
-    log(f"未清干净就收工（{reason}），还剩超上限体力")
+    if remain < TARGET_LO:
+        log(f"⚠ 剩余 {remain} 低于下限（本轮整跳 10/15，无法更细）")
+        return ok > 0
+    log(f"未到目标区间（剩余 {remain}，{reason}）")
     return False
-
 
 if __name__ == "__main__":
     raise SystemExit(kit.run_case(
-        "clear_stamina", "体力清空（超上限 → 4星材料扫荡，不看双倍广告）", run,
-        plan=PLAN, prefix="cs_", lock_ttl=1800, th=sw.TH,
+        "clear_stamina", f"体力清空（清到只剩 {TARGET_LO}~{TARGET_HI - 1} 点，不看双倍广告）", run,
+        plan=PLAN, prefix="cs_", lock_ttl=2400, th=sw.TH,
         default_max=MAX_ROUNDS,
     ))

@@ -15,12 +15,13 @@
     ② 50M 槽三态: 未达=红点0/绿勾0=pending / 可领(红点)=claim / 已领(绿勾)=claimed
     ③ 前提闸门: 「奖励等级 MAX」在征讨页命中；**结算页必须被 0.90 阈值挡住**
        (结算页有「MAX 100%」进度条，gb_max 实测 0.79 假命中 —— 本用例最容易翻的车)
-    ④ 开局已可领 → 直接领(0 次出击，不浪费今天的次数) + 全链路点击比对
-    ⑤ 今日已领(绿勾) → 0 次出击直接收工
-    ⑥ 未达 → 出击 → 达标就领(2 次就收，不打第 3 次) / 未达 ×3 → 停手 + 留证
+    ④ 开局已可领 → 先领掉(领奖不占次数) → 再打满 3 次出击 + 全链路点击比对
+    ⑤ 今日已领(绿勾) → 照样打满 3 次出击(2026-11-13 用户口径: 出击 1 次改 3 次)
+    ⑥ 未达 → 出击 → 第 2 次达标就领 → 第 3 次照打 / 未达 ×3 → 打满收工 + 留证
     ⑦ 真 sortie: 点出击 → 「离开征讨页」闸门 → 局内跑到超时；卡在征讨页 → 停手留证
     ⑧ 结算页点「确定」→ 回征讨页
     ⑨ 未知页零点击 / dry 零点击零写盘 / 并发锁
+    ⑫ 2026-12-04 改版专项: 结算页「确定结算」(gb_ok_v2) / 奖励槽三态(黄线+绿勾)
 
 用法:
     uv run python tools/selftest/guild_boss_selftest.py
@@ -93,7 +94,7 @@ def case_layers(rp):
     sc = _sc()
     want = [gb.HOME, gb.GUILD, gb.PAGE, gb.PAGE, gb.POPUP, gb.DONE, gb.UNKNOWN, gb.UNKNOWN]
     bad = []
-    for i, (f, exp) in enumerate(zip(LAYERS, want)):
+    for i, (f, exp) in enumerate(zip(LAYERS, want, strict=False)):
         rp.idx = i
         got = gb.page(sc)
         print(f"  [{'ok  ' if got == exp else '!!  '}] {f:26s} -> {got:8s} (期望 {exp})")
@@ -129,24 +130,39 @@ def case_gate(rp):
 
 
 def case_claim_now(rp):
-    """④ 开局 50M 已可领 → 直接领，一次出击都不打。"""
-    ok = gb.run(_sc(), kit.Args())
+    """④ 开局 50M 已可领 → 先领掉(领奖不占出击次数) → 再打满 3 次。"""
+    calls: list = []
+    real = _stub_sortie(calls, rp)
+    try:
+        ok = gb.run(_sc(), kit.Args())
+    finally:
+        gb.sortie = real
     expect = [C_ENTRY, C_GB_ENTRY, C_D50, C_CLAIM]
-    clicks_ok = st.check_clicks("开局已可领→直接领", rp.real_clicks, expect)
+    clicks_ok = st.check_clicks("开局已可领→先领再打满", rp.real_clicks, expect)
     n = len(rp.real_clicks)
-    print(f"[{'ok  ' if n == 4 else '!!  '}] 点击 {n} 次 (期望 4 = 进场 2 + 领奖 2，**没有出击**)")
-    return ok and clicks_ok and n == 4, f"run={ok} 点击={rp.real_clicks}"
+    m = len(calls)
+    print(f"[{'ok  ' if n == 4 else '!!  '}] 点击 {n} 次 (期望 4 = 进场 2 + 领奖 2)")
+    print(f"[{'ok  ' if m == gb.MAX_TRIES else '!!  '}] 出击 {m} 次 (期望 {gb.MAX_TRIES}: 领完照打)")
+    return ok and clicks_ok and n == 4 and m == gb.MAX_TRIES, \
+        f"run={ok} 点击={rp.real_clicks} 出击={m}"
 
 
 def case_already(rp):
-    """⑤ 今日已领(绿勾) → 进场即收工，0 次出击。"""
-    ok = gb.run(_sc(), kit.Args())
-    clicks_ok = st.check_clicks("今日已领→收工", rp.real_clicks, [C_ENTRY, C_GB_ENTRY])
-    return ok and clicks_ok, f"run={ok} 点击={rp.real_clicks}"
+    """⑤ 今日已领(绿勾) → 照样打满 3 次(出击次数要打完, 领奖不占次数)。"""
+    calls: list = []
+    real = _stub_sortie(calls, rp)
+    try:
+        ok = gb.run(_sc(), kit.Args())
+    finally:
+        gb.sortie = real
+    clicks_ok = st.check_clicks("今日已领→打满出击", rp.real_clicks, [C_ENTRY, C_GB_ENTRY])
+    m = len(calls)
+    print(f"[{'ok  ' if m == gb.MAX_TRIES else '!!  '}] 出击 {m} 次 (期望 {gb.MAX_TRIES})")
+    return ok and clicks_ok and m == gb.MAX_TRIES, f"run={ok} 点击={rp.real_clicks} 出击={m}"
 
 
 def case_tries_claim(rp):
-    """⑥ 未达 → 继续出击 → 第 2 次达标就领 → 不打第 3 次。"""
+    """⑥ 未达 → 继续出击 → 第 2 次达标就领 → 领完第 3 次照打。"""
     calls: list = []
     real = _stub_sortie(calls, rp)
     try:
@@ -156,12 +172,13 @@ def case_tries_claim(rp):
     expect = [C_ENTRY, C_GB_ENTRY, C_D50, C_CLAIM]
     clicks_ok = st.check_clicks("未达→出击→达标就领", rp.real_clicks, expect)
     n = len(calls)
-    print(f"[{'ok  ' if n == 2 else '!!  '}] 出击 {n} 次 (期望 2: 首次未达继续，第 2 次达标就收)")
-    return ok and clicks_ok and n == 2, f"run={ok} 出击={n} 点击={rp.real_clicks}"
+    print(f"[{'ok  ' if n == gb.MAX_TRIES else '!!  '}] 出击 {n} 次 "
+          f"(期望 {gb.MAX_TRIES}: 第 2 次达标领奖, 第 3 次照打)")
+    return ok and clicks_ok and n == gb.MAX_TRIES, f"run={ok} 出击={n} 点击={rp.real_clicks}"
 
 
 def case_tries_stop(rp):
-    """⑥b 3 次都未达 50M → 按约定停手(False) + 留证。"""
+    """⑥b 3 次都未达 50M → 打满即收工(False 报未达) + 留证。"""
     calls: list = []
     real = _stub_sortie(calls, rp)
     try:
@@ -171,7 +188,7 @@ def case_tries_stop(rp):
     n = len(calls)
     shot = st.expect_shot("未达 3 次留证", rp, True)
     print(f"[{'ok  ' if n == gb.MAX_TRIES else '!!  '}] 出击 {n} 次 (期望 {gb.MAX_TRIES})")
-    print(f"[{'ok  ' if not ok else '!!  '}] run={ok} (期望 False: 3 次都没到 50M)")
+    print(f"[{'ok  ' if not ok else '!!  '}] run={ok} (期望 False: 3 次打满仍没到 50M → 报未达)")
     return (n == gb.MAX_TRIES) and (not ok) and shot, f"出击={n} run={ok} 留证={rp.shots}"
 
 
@@ -242,10 +259,11 @@ SCENES = [
     ("①判层专场(局内必须 UNKNOWN)", LAYERS, case_layers),
     ("②50M 槽三态", [P1, P2, PEND], case_states),
     ("③前提闸门(结算页必须挡住)", [P1, DN], case_gate),
-    ("④开局已可领→直接领(0 次出击)", [HM, GD, P1, POP, P2], case_claim_now),
-    ("⑤今日已领→0 次出击收工", [HM, GD, P2], case_already),
-    ("⑥未达→出击→达标就领", [HM, GD, PEND, PEND, P1, POP, P2], case_tries_claim),
-    ("⑥b 未达×3→停手+留证", [HM, GD, PEND, PEND, PEND, PEND], case_tries_stop),
+    ("④开局已可领→先领再打满 3 次", [HM, GD, P1, POP, P2, P2, P2, P2], case_claim_now),
+    ("⑤今日已领→照样打满 3 次", [HM, GD, P2, P2, P2, P2], case_already),
+    ("⑥未达→出击→达标就领→第 3 次照打",
+     [HM, GD, PEND, PEND, P1, POP, P2, P2], case_tries_claim),
+    ("⑥b 未达×3→打满收工+留证", [HM, GD, PEND, PEND, PEND, PEND], case_tries_stop),
     ("⑦真 sortie: 出击→局内超时", [P1] + [BAT] * 40, case_sortie_real),
     ("⑦b 出击后卡在征讨页→停手留证", [P1, P1, P1], case_sortie_stuck),
     ("⑧结算页点确定→回征讨页", [DN, P1], case_finish),
@@ -350,10 +368,81 @@ NOTICE_SCENES = [
 ]
 
 
+# ---------------------------------------------------------------- 2026-12-04 改版专项
+# ⭐ 游戏更新: ① 结算页按钮「确定」→「确定结算」且从居中挪到右下(与「放弃本局」并排)
+#    ② 征讨页奖励槽换皮: 三档奖励(15M 白银钥匙 / 30M 黄金钥匙 / 50M 钻石20)同排、
+#       进度黄线横穿图标、**右上角红点没了**, 图标下移到 y≈1162..1250。
+#    旧模板 gb_ok 在结算页只剩 0.612 → 点不动、卡在结算页白等 15s → exit=1;
+#    旧三态判据(红点)恒为 0 → 可领态被误判「未达」→ 50M 档永不领取。
+#    这四张帧都是改版后真帧(825x1507), 期望坐标按该尺寸标定。
+N_DONE = "_gb_1204_done.png"             # 结算页: 挑战完成 + 放弃本局 / 确定结算
+N_PEND = "_gb_1204_page_pending.png"     # 征讨页: 今日伤害 0(黄线未过 50M 图标) = 未达
+N_CLAIM = "_gb_1204_page_claimable.png"  # 征讨页: 今日伤害 312.5M(黄线已过) = 可领
+N_CLAIMED = "_gb_1204_page_claimed.png"  # 征讨页: 50M 已领(图标盖绿勾)
+N_NOCNT = "_gb_1204_nocnt.png"           # 征讨页 + 「战队BOSS挑战次数不足」弹窗(今日次数用尽)
+N_W, N_H = 825, 1507                     # 改版帧客户区尺寸
+C_OK_N = (597, 1395)                     # 「确定结算」键中心(该帧客户区坐标)
+C_GO_N = (425, 1379)                     # 「出击」键中心
+C_NOCNT_OK = (424, 905)                  # 「次数不足」弹窗的「确认」键中心
+
+def _sc_n(dry: bool = False) -> kit.Screen:
+    return kit.Screen((0, 0, N_W, N_H), th=gb.TH, dry=dry, prefix="gbn_")
+
+def case_n_done(rp):
+    """⑫ 改版结算页 → 判 DONE, 且 gb_ok 变体(gb_ok_v2)必须命中。"""
+    sc = _sc_n()
+    p = gb.page(sc)
+    ok = gb._find(sc, "gb_ok")
+    done = gb._find(sc, "gb_done")
+    print(f"[{'ok  ' if p == gb.DONE else '!!  '}] page={p} (期望 DONE)")
+    print(f"[{'ok  ' if ok else '!!  '}] gb_ok={None if ok is None else round(ok[2], 3)}"
+          f" (期望 ≥{gb.TH}: 旧模板 0.612 点不动)")
+    print(f"[{'ok  ' if done else '!!  '}] gb_done={None if done is None else round(done[2], 3)}")
+    return p == gb.DONE and ok is not None and done is not None, \
+        f"page={p} gb_ok={None if ok is None else round(ok[2], 3)}"
+
+def case_n_states(rp):
+    """⑫b 改版奖励槽三态: 黄线未到=未达 / 黄线已过=可领 / 绿勾=已领。"""
+    sc = _sc_n()
+    bad = []
+    for i, (f, exp) in enumerate(((N_PEND, "pending"), (N_CLAIM, "claim"), (N_CLAIMED, "claimed"))):
+        rp.idx = i
+        got = gb.reward_state(sc)
+        print(f"  [{'ok  ' if got == exp else '!!  '}] {f:28s} -> {got:8s} (期望 {exp})")
+        if got != exp:
+            bad.append(f"{f}:{got}")
+    return not bad, f"三态失败项={bad or '无'}"
+
+def case_n_finish(rp):
+    """⑫c 改版结算页点「确定结算」→ 回征讨页(点击落在按钮中心 ±6px)。"""
+    ok = gb.finish_result(_sc_n())
+    clicks_ok = st.check_clicks("改版结算页确定结算", rp.real_clicks, [C_OK_N])
+    print(f"[{'ok  ' if ok else '!!  '}] finish_result={ok} (期望 True)")
+    return ok and clicks_ok, f"finish={ok} 点击={rp.real_clicks}"
+
+def case_n_nocnt(rp):
+    """⑫d 次数用尽: 出击 → 弹「次数不足」→ 点确认 → sortie=False(不算开打)。
+
+    ⚠ 2026-12-04 实跑踩到: 弹窗把整页压暗 → gb_go 掉到阈值下 → 旧代码当成「已进局内」,
+      在弹窗上白跑一整轮局内循环, 最后拿压暗帧判 50M → 误报 pending → exit=1。
+    """
+    ok = gb.sortie(_sc_n())
+    clicks_ok = st.check_clicks("次数不足弹窗", rp.real_clicks, [C_GO_N, C_NOCNT_OK])
+    print(f"[{'ok  ' if not ok else '!!  '}] sortie={ok} (期望 False: 没开打)")
+    return (not ok) and clicks_ok, f"sortie={ok} 点击={rp.real_clicks}"
+
+N1204_SCENES = [
+    ("⑫ 改版结算页 → 判 DONE + gb_ok 变体命中", [N_DONE], case_n_done),
+    ("⑫b 改版奖励槽三态(黄线/绿勾)", [N_PEND, N_CLAIM, N_CLAIMED], case_n_states),
+    ("⑫c 改版结算页点「确定结算」→ 回征讨页", [N_DONE, N_CLAIM], case_n_finish),
+    ("⑫d 次数用尽弹窗 → 点确认 + 不开打", [N_CLAIMED, N_NOCNT, N_CLAIMED], case_n_nocnt),
+]
+
 if __name__ == "__main__":
     # ⭐ 两个专项**先跑**: 只依赖各自那轮新帧，历史夹具缺失也不影响它们。
     #   注意用 st.run 而不是 st.run_one —— run_one 会 raise SystemExit 直接结束脚本。
-    rc = st.run("guild_boss 离线自检 · 武装推荐弹窗专项（2026-10-14）", ARMED_SCENES)
+    rc = st.run("guild_boss 离线自检 · 改版专项（2026-12-04 结算页/奖励槽）", N1204_SCENES)
+    rc |= st.run("guild_boss 离线自检 · 武装推荐弹窗专项（2026-10-14）", ARMED_SCENES)
     rc |= st.run("guild_boss 离线自检 · 公示期专项（2026-10-27）", NOTICE_SCENES)
     if not ensure_fixtures():
         print("[SKIP] 历史场景（真帧夹具缺失，仅跑上方专项目）")

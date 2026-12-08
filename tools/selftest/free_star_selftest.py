@@ -38,7 +38,7 @@ def case_goto(rp):
     got = rp.real_clicks
     exp = [(681, 222), (399, 1433)]        # nav_treasure → ex_tab（2026-10-19 按新夹具重标定）
     good = ok and len(got) == 2 and all(abs(g[0] - e[0]) <= 8 and abs(g[1] - e[1]) <= 8
-                                        for g, e in zip(got, exp))
+                                        for g, e in zip(got, exp, strict=False))
     return good, f"导航 ok={ok} 点击={got} 期望≈{exp}"
 
 

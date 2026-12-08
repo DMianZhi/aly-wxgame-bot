@@ -143,6 +143,29 @@ def find_game_window(title_keyword: str, process_name: str = "") -> Optional[Win
     return max(pool, key=lambda r: r.w * r.h)
 
 
+def close_window(rect: WinRect, *, timeout: float = 6.0, dry: bool = False) -> bool:
+    """给顶层窗口发 WM_CLOSE 并等它消失；返回是否真的关掉了。
+
+    用于用例收尾关掉自己拉开的第三方顶层窗口（微信游戏圈/工具箱小程序），
+    避免执行完后桌面上留着一堆窗口。目标是**独立顶层窗口**（自己的 HWND），
+    与游戏窗口同进程也不影响游戏本体。
+    """
+    if rect is None or not rect.hwnd:
+        return True                     # 没有窗口 = 无需关，幂等
+    if dry:
+        return True
+    user32 = ctypes.windll.user32
+    if not user32.IsWindow(rect.hwnd):
+        return True
+    user32.PostMessageW(wintypes.HWND(rect.hwnd), 0x0010, 0, 0)   # WM_CLOSE
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if not user32.IsWindow(rect.hwnd):
+            return True
+        time.sleep(0.3)
+    return not user32.IsWindow(rect.hwnd)
+
+
 def grab_window(rect: WinRect) -> np.ndarray:
     """PrintWindow 抓取窗口客户区画面（窗口被遮挡也能抓到本身内容）。"""
     user32 = ctypes.windll.user32
@@ -729,7 +752,10 @@ def _template_variants(name: str):
     out, missing = [], False
     # ⚠ 2026-11-04 加 _v5: 「试玩已结束」橙底皮肤（tools/crop/crop_adtryplay.py）。
     # ⚠ 2026-11-05 加 _v6: 「奔奔王国」可玩广告到账页（半透明药丸透树，见 _v6 裁图注释）。
-    for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6"):
+    # ⚠ 2026-12-07 加 _v7: 「微信小店/短视频带货」广告皮肤（浅灰墙背景 + 灰胶囊「🔊|关闭」）。
+    #   白字字形二值化被浅背景整片点亮 → 字形路径 0 分（扫荡卡 2026-12-07 code=1 的病根）；
+    #   颜色变体 ad_close_v7 在此皮肤上 0.990，负样本首页/商城/备战页 ≤0.80。
+    for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6", "_v7"):
         p = TEMPLATE_PATH(name + suffix)
         t = cv2.imread(str(p)) if p.is_file() else None
         if t is not None:

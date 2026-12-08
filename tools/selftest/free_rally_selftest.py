@@ -80,7 +80,7 @@ def check_seq(tag: str, got, expect, tol: int = 4) -> bool:
     其余各点仍 ±tol 严比。X 关闭键在 y≈345，落在带外 → 误点它照样会被抓到。
     """
     adj = []
-    for (x, y), (_name, ex, ey) in zip(got, expect):
+    for (x, y), (_name, ex, ey) in zip(got, expect, strict=False):
         in_box = SEND_BOX[0] <= x <= SEND_BOX[2] and SEND_BOX[1] <= y <= SEND_BOX[3]
         adj.append((ex, ey) if (in_box and abs(x - ex) <= 12) else (x, y))
     return st.check_clicks(tag, adj, [(x, y) for _, x, y in expect], tol=tol)

@@ -216,12 +216,12 @@ def build() -> int:
         if len(badges) != len(exp):
             print(f'  ✗ {name}: 徽标 {len(badges)} 个，标注 {len(exp)} 个 → 不一致')
             return 1
-        for (x, y, w, h), lbl in zip(badges, exp):
+        for (x, y, w, h), lbl in zip(badges, exp, strict=False):
             gl = _glyphs(_ink(f[y:y + h, x:x + w]))
             if len(gl) != len(lbl):
                 print(f'  ✗ {name}@{y}: 切出 {len(gl)} 位，标注「{lbl}」{len(lbl)} 位')
                 return 1
-            for d, g in zip(lbl, gl):
+            for d, g in zip(lbl, gl, strict=False):
                 if d not in have and d not in got:
                     got[d] = g
     if not got:

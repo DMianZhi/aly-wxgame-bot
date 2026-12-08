@@ -59,7 +59,9 @@ NAP_FAST = 0.08          # ± 连点间隔
 NAP_OPEN = 1.2           # 点开详情页/关页
 REFINE_SKIP = -2         # refine_row: 成本闸门不过 / 材料不足 → 跳过该行(不是错误)
 EXPLOW_PICK = (280, 914)  # 兜底: 材料不足弹窗里「选择经验」蓝键中心(基准坐标, 模板失配时用)
-COST_IOU = 0.72           # 闸门门限。实测: 夹具金标准帧 1.000; 真机 845 宽 0.857
+COST_IOU = 0.70           # 闸门门限。实测: 夹具金标准帧 1.000; 真机 845 宽 0.857
+#   ⚠ 2026-11-23 真机误拦: 白材料 5538 真帧连读 3 次最高 0.719 <0.72 → 真 5538 被拦。
+#   负样本余量仍巨大: 43966 读 0.389~0.421、96716 远低于此 → 降到 0.70 依然安全。
 #   ⚠ 2026-10-14 窗口缩到 831x1507 时掉到 0.7855 —— 游戏按分辨率**重绘**字（笔画粗细差 15%），
 #     与位置无关（扫过 ±26/±3 找最优位仍是 0.7855）→ 0.80 会误报「成本不是 5538」。
 #     真帧 5538 实测 0.7855 必须通过；而**只差一位**(5536)IoU 掉到 ~0.55 → 0.72 仍安全。
@@ -88,7 +90,10 @@ GATE_BLOCK = True        # 成本闸门**拦截**(2026-11-02 用户口径): 金�
 #   09:41 那轮金币 43966(融合核弹)照样点了黄键 → 「快速进阶」是**一次打到极限品质**,
 #   一次就把整管经验烧光。闸门是「确认选料后、点黄键前」的免费检查点, 拦下零消耗。
 #   ⚠ 副作用(已知且接受): 非 5538 价位的装备行会被跳过。要临时放开改成 False。
-SAME_ROW_DIFF = 12.0     # 行裁剪「同一条」判定: 逐像素平均差阈值
+SAME_ROW_DIFF = 22.0     # 行裁剪「同一条」判定: 灰度平均差阈值(2026-11-19 放宽:
+#   旧值 12 配整格 88px 彩色裁剪 → 装备图标外圈的紫色流光动效两次截帧相位不同,
+#   平均差轻松 >12 → 同一行被当新行 → 反复点进同一装备(用户实抓)。中心 48x48 灰度
+#   对光效不敏感, 22 是同型号不同装备仍能保持 >22 的实测余量)
 ROW_MAX = 12             # 单行最多进阶几轮(防呆)
 
 # ---- 实测坐标(_qa_s5_qty.png, 814x1507) ----
@@ -97,8 +102,11 @@ SLOT_X = tuple(_bot.client_to_ref(x, 0, *REF)[0] for x in (114, 211, 307, 403))
 Y_PLUS = _bot.client_to_ref(0, 554, *REF)[1]
 Y_MINUS = _bot.client_to_ref(0, 688, *REF)[1]
 ROW_ICON_X = _bot.client_to_ref(120, 0, *REF)[0]   # 列表页行主图 x(点击打开该行)
-ROW_SIG = _bot.client_to_ref(120 - 44, 0, *REF)[0]  # 行主图裁剪左边界(去重用)
-ROW_SIG_W = 88
+ROW_SIG = _bot.client_to_ref(120 - 24, 0, *REF)[0]  # 行主图裁剪左边界(去重用)
+ROW_SIG_W = 48           # 只取图标中心 48x48(避开外圈流光动效, 2026-11-19)
+# 详情页基材图标(含品质边框)基准坐标 —— 2026-11-23 在留证 _quickadv_cost_mismatch_1.png
+# (807x1512) 上量得紫边框 bbox (354,335,123,123), 反换算回基准:
+BASE_RECT = (373, 337, 124, 124)
 LIST_AREA = _bot.measured_rect(180, 262, 320, 940, REF)   # 列表页判绿装区(避开标题/页签)
 
 HOME, WH, BAG, LIST, DETAIL, MAT, DIALOG, RESULT, UNKNOWN = (
@@ -318,6 +326,27 @@ def _slot_minus(sc: kit.Screen, i: int) -> tuple[int, int]:
     return SLOT_X[i], Y_MINUS
 
 
+def panel_read(sc: kit.Screen, i: int, *, tries: int = 4, gap: float = 0.35) -> int | None:
+    """带稳定性重读的面板读数: **连续两帧一致**才采信, 否则 None。
+
+    2026-11-19 实跑事故(logs/quickadv_20261119-170526.log 第 2 轮): 「调整数量」面板
+    弹开动画期间抓帧, 第 1 槽的「6」字形尚未渲染 → panel_count 找不到白字连通域
+    返回 0(「无字形=空槽」的语义被动画帧击穿) → 脚本以为已清零, 一下「−」不点,
+    实际选中 6 件进闸门(金币 96716, 留证 _quickadv_cost_mismatch_2.png 实锤 6/0/8)。
+    单帧读数在「面板刚弹开 / 领取动画刚散」时不可信 → 连续两帧一致才采信。
+    """
+    prev: int | None = None
+    last: int | None = None
+    for t in range(tries):
+        last = panel_count(sc, i, sc.grab())
+        if last is not None and last == prev:
+            return last
+        prev = last
+        if t < tries - 1:
+            kit.nap(gap)
+    return last        # 4 帧都不一致 → 返回最后读数(None 则走盲点兜底)
+
+
 def drain_slot(sc: kit.Screen, i: int) -> int:
     """把第 i 槽清零, 返回该槽的**真实持有数**。
 
@@ -332,32 +361,37 @@ def drain_slot(sc: kit.Screen, i: int) -> int:
     bx, by = _slot_minus(sc, i)
     keep = sc.delay                      # 注意: 可能是 (min,max) 范围元组, 别直接 min()
     bdelay = ((BURST_DELAY, BURST_DELAY) if isinstance(keep, (tuple, list)) else BURST_DELAY)
-    got = panel_count(sc, i, sc.grab())
+    got = panel_read(sc, i)                    # 稳定读: 面板弹开动画帧会读出假 0
     if got is not None and got <= 0:
         return 0
-    if got is None:
-        # —— 数字牌读不出(qa_pdig4~9 字模缺失 / 定位失败): 按**单字上限 9**盲点再复读。
-        #   旧回退「点到变灰」在这个面板上是坏的(「−」选满/选 0 都是亮蓝, 变灰不出现 →
-        #   一路点到 DRAIN_MAX 报假件数); 读不出 ⇒ 面板上有字形 ⇒ 持有 ≥4(0~3 有字模必命中),
-        #   而「−」在 0 时点了是 no-op, 盲点多余的下数无害 —— 点完复读确认归零。
-        got = 9
-    n = got
-    for _ in range(4):                   # 最多 4 轮(抗丢点击/字模误读), 每轮至多 60 下
-        if got <= 0:
+    # —— 数字牌读不出(qa_pdig4~9 字模缺失 / 定位失败) → **循环盲点 + 复读**, 不再按
+    #   单字上限 9 封顶(2026-11-19 实跑: 槽里 18 件只点 9 下根本减不完, 「初读 9 件」是假数;
+    #   持 6 件的槽同样被报成 9)。每轮盲点 BATCH 下, 复读: 读出 0 → 完成; 读出 >0 → 按余量
+    #   补点; 仍读不出 → 再盲点一轮。「−」在 0 时点了是 no-op, 盲点多余下数无害。
+    n = got                              # 能读出的初值(读不出保持 None, 不谎称件数)
+    BATCH = 12                           # 单轮盲点下数(>9 才能覆盖两位持有数)
+    for _blind in range(6):             # 最多 6 轮 ≈ 72 下, 远超正常持有数; 双封顶防呆
+        if got is not None and got <= 0:
             break
         sc.delay = bdelay
         try:
-            for _ in range(min(got, 60)):
+            for _ in range(BATCH if got is None else min(got, 60)):
                 sc.click_base(bx, by, f"第{i + 1}槽 −")
         finally:
             sc.delay = keep
+        kit.nap(0.35)                        # 等数字跳变动画落定再复读
         got = panel_count(sc, i, sc.grab())
-        if got is None:                  # 清着清着反而读不出了 → 别盲点, 交给收手判定
-            break
-    if got == 0:
-        log(f"第 {i + 1} 槽连点清零 (初读 {n} 件)")
-        return n
-    log(f"⚠ 第{i + 1}槽 连点后仍剩 {got} → 本行收手(不进阶)")
+        if got is None:                  # 仍读不出 → 可能持有 > BATCH, 再盲点一轮
+            continue
+        if got == 0 and panel_count(sc, i, sc.grab()) != 0:   # 假 0 复核
+            continue
+        if got == 0:
+            log(f"第 {i + 1} 槽连点清零"
+                + (f" (初读 {n} 件)" if n is not None else " (初读不出, 盲点至复读归 0)"))
+            return n if n is not None else 10  # 盲清成功但初读不出 → 报 10(=「两位数」口径):
+            # 绝不能报 1, 否则绿槽会被下游「<2 收手」误杀(18 件的绿槽正该继续榨)
+        # 读出余量 → 下一轮按余量补点
+    log(f"⚠ 第{i + 1}槽 盲点 {6 * BATCH} 下后复读仍非 0(={got}) → 本行收手(不进阶)")
     return -1
 
 
@@ -523,6 +557,73 @@ def tile_s(sc: kit.Screen, col: int, img=None) -> float:
     return best
 
 
+def base_quality(sc: kit.Screen, img) -> str | None:
+    """详情页基材装备的品质: 看图标外圈边框颜色, 返回 green/blue/purple/gold/None。
+
+    为什么需要它(2026-11-23 实跑): 紫基材「贫铀穿甲弹」喂 2 件绿材料, 游戏开价
+    金币 43966 + 经验 144 万(留证 _quickadv_cost_mismatch_1.png) —— 「绿基材+2绿=5538」
+    的价位只对绿基材成立。非绿基材的行走到成本闸门必被拦(白跑 ~4 分钟/行),
+    不如进面板前看一眼边框直接跳过。
+    """
+    x, y, w, h = BASE_RECT
+    strips = [sc.roi(x + 8, y - 1, w - 16, 4, img=img),       # 上边框(含外圈辉光)
+              sc.roi(x + 8, y + h - 3, w - 16, 4, img=img),   # 下边框
+              sc.roi(x - 1, y + 8, 4, h - 16, img=img),       # 左边框
+              sc.roi(x + w - 3, y + 8, 4, h - 16, img=img)]   # 右边框
+    px = np.concatenate([s.reshape(-1, 3) for s in strips if s.size])
+    if px.size == 0:
+        return None
+    px = px.astype(float)
+    # 只统计饱和亮色像素: 边框辉光只有几 px 宽, 不滤掉深色背景会把均值洗塌
+    # (实测紫框帧不滤时 bgr=(120,31,56), 紫被误判成蓝)。
+    sat = px.max(axis=1) - px.min(axis=1)
+    bright = px[(sat > 50) & (px.max(axis=1) > 80)]
+    if bright.shape[0] < 8:                         # 边框都没扫到 → 不猜
+        return None
+    b, g, r = bright.mean(axis=0)                   # 帧是 BGR
+    if g > r + 25 and g > b + 25:
+        return "green"
+    if r > 70 and b > 70 and g + 30 < min(r, b):
+        return "purple"                             # 实测紫框饱和像素 bgr≈(138,4,122)
+    if b > r + 30 and b > g + 20:
+        return "blue"
+    if r > 120 and g > 80 and b + 40 < g:
+        return "gold"
+    return None
+
+
+def tile_white(sc: kit.Screen, col: int, img) -> float:
+    """第 col 列材料格的「白色品质」占比(0~1) —— 数字牌底色灰(低饱和中亮)。
+
+    详情页实测: 白格牌底 BGR≈(106~113, 98~112, 93~110) 饱和差<15;
+    蓝格 (166,75,46) b-r>90、空槽 mx<40 → 都洗不出去。
+    """
+    x0, y0, w, h = _bot.ref_rect_to_client(*tile_rect(col), sc.w, sc.h)
+    t = (sc.grab() if img is None else img)[y0:y0 + h, x0:x0 + w]
+    if t.size == 0:
+        return 0.0
+    pill = t[h - 16:h - 2, 18:74].reshape(-1, 3).astype(float)
+    mx, mn = pill.max(axis=1), pill.min(axis=1)
+    return float(((mx - mn < 25) & (mx > 70) & (mx < 190)).mean())
+
+
+WHITE_MIN = 0.50         # 白牌底灰占比阈值( pill 区基本整片灰, 给足余量 )
+
+
+def feed_cols(sc: kit.Screen, img) -> list[int]:
+    """详情页里哪几列是可喂的**非 S 级**绿/白材料。2026-11-23 白材料并入。"""
+    out = []
+    for i in range(4):
+        if tile_green(sc, i, img) < GREEN_MIN and tile_white(sc, i, img) < WHITE_MIN:
+            continue
+        sc_s = tile_s(sc, i, img)
+        if sc_s >= S_TH:
+            log(f"第 {i + 1} 列是 S 级装备(角标 {sc_s:.2f}) → 跳过, 不当材料")
+            continue
+        out.append(i)
+    return out
+
+
 def green_cols(sc: kit.Screen, img) -> list[int]:
     """详情页里哪几列是**非 S 级**绿装。"""
     out = []
@@ -633,10 +734,18 @@ def green_rows(sc: kit.Screen) -> list[int]:
 
 
 def row_sig(sc: kit.Screen, y: int) -> np.ndarray:
-    """行主图裁剪(以行为中心) —— 去重用的「这一行长什么样」。"""
-    x0, _y0, w, h = _bot.ref_rect_to_client(ROW_SIG, 0, ROW_SIG_W, 88, sc.w, sc.h)
+    """行主图**中心 48x48 灰度**裁剪 —— 去重用的「这一行长什么样」。
+
+    2026-11-19 改动: 旧版取整格 88x88 彩色裁剪, 装备图标的紫色流光动效两次截帧
+    相位不同 → 平均差 >12 → 同一行被判成新行 → 一直重复进同一装备。中心灰度区
+    域对彩色光效脉冲不敏感, 同一行重裁差值稳定在个位数, 同型号不同装备仍显著。
+    """
+    x0, _y0, w, h = _bot.ref_rect_to_client(ROW_SIG, 0, ROW_SIG_W, 48, sc.w, sc.h)
     top = max(0, y - h // 2)
-    return sc.grab()[top:top + h, x0:x0 + w].copy()
+    crop = sc.grab()[top:top + h, x0:x0 + w].copy()
+    if crop.size == 0:
+        return crop
+    return cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
 
 
 def same_row(a: np.ndarray, b: np.ndarray) -> bool:
@@ -686,6 +795,42 @@ def _green_tiles(sc: kit.Screen, img) -> list[tuple[int, tuple[int, int, int, in
             continue
         if not 0.6 <= bw / max(1, bh) <= 2.6:                  # 格子大致方形
             continue
+        out.append((int(ce[i][1]) + y0, (bx + x0, by + y0, bw, bh)))
+    return out
+
+
+def _white_tiles(sc: kit.Screen, img) -> list[tuple[int, tuple[int, int, int, int]]]:
+    """列表页每个「白材料格」(灰框灰牌) → (中心 y, bbox)。2026-11-23 新增。
+
+    检测: 低饱和中高亮团块(白装边框+灰数字牌), 再用**牌底灰色**验身 ——
+    实测: 白格牌底 BGR≈(113,112,110) 三通道差<5; 蓝格牌底 b-r≥40、绿格 g 主导,
+    都能被这一条踢掉(扫全表 42 个低饱和候选, 牌底灰色真白格 18 个)。
+    """
+    x0, y0, w, h = _bot.ref_rect_to_client(*LIST_AREA, sc.w, sc.h)
+    roi = img[y0:y0 + h, x0:x0 + w]
+    if roi.size == 0:
+        return []
+    px = roi.astype(int)
+    mx, mn = px.max(axis=2), px.min(axis=2)
+    mask = ((mx - mn < 55) & (mx > 120) & (mx < 240)).astype(np.uint8)
+    mask = cv2.dilate(mask, np.ones((9, 9), np.uint8))
+    n, _lab, st, ce = cv2.connectedComponentsWithStats(mask, 8)
+    out = []
+    for i in range(1, n):
+        bx, by, bw, bh = (int(v) for v in st[i, :4])
+        if st[i, 4] < LIST_GREEN_MIN * 3 or bh < 24 or bw < 24:
+            continue
+        if bw < sc.w * 0.055 or bh < sc.h * 0.036:
+            continue
+        if not 0.6 <= bw / max(1, bh) <= 2.6:
+            continue
+        band = roi[by + int(bh * 0.70):by + int(bh * 0.97),
+                   bx + int(bw * 0.20):bx + int(bw * 0.80)]
+        if band.size == 0:
+            continue
+        b, g, r = band.reshape(-1, 3).astype(float).mean(axis=0)
+        if not (max(b, g, r) - min(b, g, r) < 18 and 70 < (b + g + r) / 3 < 170):
+            continue                                   # 牌底不是灰 → 不是白装格
         out.append((int(ce[i][1]) + y0, (bx + x0, by + y0, bw, bh)))
     return out
 
@@ -800,8 +945,11 @@ def _corr1(g) -> float:
     return float((A * B).mean() / d) if d > 1e-6 else 0.0
 
 
-def _band_is_one(tile, *, y0f: float = 0.72, y1f: float = 0.98) -> bool | None:
+def _band_is_one(tile, *, y0f: float = 0.72, y1f: float = 0.98,
+                 plate: str = "green") -> bool | None:
     """数量带里读出的数字是不是「1」: True=是 / False=不是 / None=读不出。
+
+    plate: 数量牌底色模式 —— "green" 绿装格 / "white" 白装格(灰牌, 2026-11-23 新增)。
 
     ⚠ qa_digit1 字模是「数字顶与带顶齐平」的裁剪标定 —— 带顶没跟字形顶对齐时
     相关会塌(实测同一个「1」0.95 ↔ 0.52)。所以读出字形但相关不过时, 先**按
@@ -833,7 +981,10 @@ def _band_is_one(tile, *, y0f: float = 0.72, y1f: float = 0.98) -> bool | None:
     band = tile[by0f:by1f, bx0:bx1]
     hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
     h_, s_, v_ = (hsv[:, :, i].astype(int) for i in (0, 1, 2))
-    gm = ((h_ >= 35) & (h_ <= 85) & (s_ >= 60) & (v_ >= 60))
+    if plate == "white":
+        gm = ((s_ < 70) & (v_ >= 90) & (v_ <= 235))   # 灰牌: 低饱和中亮(实测牌底 BGR≈(113,112,110))
+    else:
+        gm = ((h_ >= 35) & (h_ <= 85) & (s_ >= 60) & (v_ >= 60))
     x0 = max(0, gx - 8); x1 = min(gm.shape[1], gx + gw + 8)
     y0 = max(0, gy - 6); y1 = min(gm.shape[0], gy + gh + 6)
     if gm[y0:y1, x0:x1].mean() < 0.30:
@@ -851,31 +1002,39 @@ LIST_COUNT_CHECK = True   # 列表页「数量≥2」预筛: 靠**确定性定�
 
 
 def usable_rows(sc: kit.Screen, img) -> list[int]:
-    """列表页**可直接点进去**的行: 绿材料格不带 S 徽标(数量判定另说, 见上)。
+    """列表页**可直接点进去**的行: 有「绿或白材料格」不带 S 徽标且数量≥2。
 
+    2026-11-23 扩到白材料: 真机探针实测 紫基材+2件白材料=5538(留证 _probe_white_cost.png)
+    —— 基材品质不决定成本, 白/绿材料就是 5538 通行证, 闸门只认价。
     这一步就是为了不做「点进去才发现是 S」的多余动作。
     """
     res: list[int] = []
-    for cy, (bx, by, bw, bh) in _green_tiles(sc, img):
+    for cy, (bx, by, bw, bh), plate in [*( (cy, b, "green") for cy, b in _green_tiles(sc, img)),
+                                        *((cy, b, "white") for cy, b in _white_tiles(sc, img))]:
         s = _badge_frac(img, (bx, by, bw, bh))
         if s >= S_TH:
-            log(f"列表页 y={cy}: 绿材料格带 S 徽标({s:.2f}) → 不进详情, 跳过")
+            log(f"列表页 y={cy}: {plate}材料格带 S 徽标({s:.2f}) → 不进详情, 跳过")
             continue
         if LIST_COUNT_CHECK:
-            # 数量「1 件」两段式判读(数字牌相对绿格 bbox 底的位置随列表美术漂移, 实测差 30px):
+            # 数量「1 件」两段式判读(数字牌相对格 bbox 底的位置随列表美术漂移, 实测差 30px):
             #   ① 旧口径: 整格 bbox + 内部 72%~98% 高度带(与 qa_digit1 字模的标定几何一致);
             #   ② 新美术: 数字牌悬出 bbox 底 → 底下方 22px 整带(y 分幅关掉)。
-            #   两段都要求「数字坐在绿牌上」: 带里扫进的图面杂纹没有牌底作证 → 读不出
-            #   (fail-open 放行), 不会把 5 件的行误判成 1 件。
+            #   两段都要求「数字坐在牌上」(绿牌/灰牌按 plate 分): 带里扫进的图面杂纹没有
+            #   牌底作证 → 读不出(fail-open 放行), 不会把 5 件的行误判成 1 件。
             tile = img[by:by + bh, bx:bx + bw]
-            one = _band_is_one(tile)
+            one = _band_is_one(tile, plate=plate)
             if one is None:
                 one = _band_is_one(img[max(0, by + bh - 6):min(img.shape[0], by + bh + 16),
-                                       bx:bx + bw], y0f=0.0, y1f=1.0)
+                                       bx:bx + bw], y0f=0.0, y1f=1.0, plate=plate)
             if one is True:
-                log(f"列表页 y={cy}: 绿材料格数量 1 件(<2) → 不进详情, 跳过")
+                log(f"列表页 y={cy}: {plate}材料格数量 1 件(<2) → 不进详情, 跳过")
+                # 留证(2026-11-23 用户报「明明还有很多」): 把数字牌裁剪存下来, 复盘误判
+                from wb.cfg import SHOTS_DIR as _SD
+                cv2.imwrite(str(_SD / f"_quickadv_skip1_{plate}_{cy}.png"),
+                            img[max(0, by - 4):by + bh + 20, max(0, bx - 4):bx + bw + 4])
                 continue
-        res.append(cy)
+        if cy not in res:
+            res.append(cy)
     return res
 
 
@@ -891,13 +1050,13 @@ def pick_row(sc: kit.Screen, visited: list[np.ndarray]) -> int | None:
     dry = 0                                  # 连续无新行的滑屏次数（见 DRY_SCROLL_GIVEUP）
     for s in range(SCROLL_MAX + 1):
         img = sc.grab()
-        ys = [cy for cy, _ in _green_tiles(sc, img)]
+        ys = sorted(cy for cy, _ in [*_green_tiles(sc, img), *_white_tiles(sc, img)])
         for y in usable_rows(sc, img):
             if not any(same_row(row_sig(sc, y), v) for v in visited):
                 return y
         if s < SCROLL_MAX:
             if (ys and prev_ys is not None and len(ys) == len(prev_ys)
-                    and all(abs(a - b) <= 8 for a, b in zip(ys, prev_ys))):
+                    and all(abs(a - b) <= 8 for a, b in zip(ys, prev_ys, strict=False))):
                 log(f"上滑后绿格位置未变 {ys} → 列表已到底, 提前收工")
                 return None
             prev_ys = ys
@@ -920,9 +1079,12 @@ def refine_row(sc: kit.Screen) -> int:
     done = 0
     for rnd in range(1, ROW_MAX + 1):
         img = sc.grab()
-        cols = green_cols(sc, img)
+        # ⚠ 2026-11-23 曾按「基材非绿就跳过」拦截 —— 错。真机探针(留证
+        #   _probe_white_cost.png): 紫基材+2件白材料=5538, 基材品质不决定成本,
+        #   白/绿材料就是 5538 通行证; 价格对不对交给成本闸门, 不在此预判。
+        cols = feed_cols(sc, img)
         if not cols:
-            log("本行已无绿装 → 榨干收手")
+            log("本行已无绿/白材料 → 榨干收手")
             return done
         # 必须先点「调整数量」把面板展开(± 只在面板展开后出现) ——
         # 本轮开头那次 grab 就是为此(判绿是在**展开前**的默认选中态上做的)
@@ -933,19 +1095,27 @@ def refine_row(sc: kit.Screen) -> int:
         #   (真帧: 槽1 持有 1 件却报 17、槽2 持有 2 件报 40 = DRAIN_MAX 封顶) —— 这个
         #   面板的「−」在选满/选 0 时都是亮蓝, “变灰”根本不会出现。
         #   读出来 <2 就地收手: 一下「−」都不点(真机实测这样省掉一整轮清槽 ≈ 4 分钟)。
-        read = {i: panel_count(sc, i, sc.grab()) for i in range(4)}
+        read = {i: panel_read(sc, i) for i in range(4)}   # 稳定读: 单帧会在
+        #   面板弹开动画期读出假 0(2026-11-19 第 1 槽 6 件被读成 0, 一下没点带 6 件进闸门)
         log(f"面板读数(数字牌): { {i + 1: read[i] for i in range(4)} }")
-        thin = [i for i in cols if read.get(i) is not None and read[i] < 2]
-        if thin:
-            log(f"⚠ 绿槽第 {thin[0] + 1} 列数字牌读出 {read[thin[0]]} 件(<2) "
+        # 只挑「读数 ≥2」的绿槽继续; 全部 <2 才收手。
+        #   旧逻辑是「任一绿槽 <2 就整行放弃」—— 真机实测(2026-11-23 副武器)
+        #   一行同时有 绿1件 / 绿3件 两列, 旧逻辑直接收手, 把明明能榨的行扔掉。
+        usable = [i for i in cols if read.get(i) is not None and read[i] >= 2]
+        if not usable:
+            log(f"⚠ 绿槽数字牌均<2(读数 { {i + 1: read.get(i) for i in cols} }) "
                 f"→ 一下「−」都不点, 关面板收手(不点进阶)")
             _tap(sc, "qa_ok", "确定(收手前关掉数量面板)")
             return done
+        thin = [i for i in cols if i not in usable]
+        if thin:
+            log(f"绿槽第 {', '.join(str(i + 1) for i in thin)} 列不足 2 件 → 本轮只榨 "
+                f"第 {', '.join(str(i + 1) for i in usable)} 列")
         cnt = {i: drain_slot(sc, i) for i in range(4)}
         if any(v < 0 for v in cnt.values()):
             log("⚠ 槽位数量不可信(有槽没减成灰) → 本行不进阶, 直接退避免白点")
             return REFINE_SKIP
-        gi = max(cols, key=lambda i: cnt.get(i, 0))
+        gi = max(usable, key=lambda i: cnt.get(i, 0))
         log(f"第 {rnd} 轮: 各槽数量={ {i + 1: v for i, v in cnt.items()} } "
             f"绿槽=第 {gi + 1} 列({cnt.get(gi, 0)} 件)")
         if cnt.get(gi, 0) < 2:
@@ -980,15 +1150,17 @@ def refine_row(sc: kit.Screen) -> int:
             return done
         if not _tap(sc, "qa_ok", "确定(数量面板)"):
             return -1
+        # 材料不足弹窗返回 REFINE_SKIP 时, 已完成的轮次(done)不能丢 ——
+        # 否则合并成功却在统计里记 0(2026-11-23 实跑: 绿6行合 2 次后经验见底, 日志计 0)。
         if not _tap(sc, "qa_pickexp", "选择经验"):
             r = skip_if_exp_low(sc, rnd)
-            return -1 if r is None else r
+            return -1 if r is None else done
         if not _tap(sc, "qa_auto", "自动选择"):
             r = skip_if_exp_low(sc, rnd)
-            return -1 if r is None else r
+            return -1 if r is None else done
         if not _tap(sc, "qa_mok", "确认(选料面板)"):
             r = skip_if_exp_low(sc, rnd)
-            return -1 if r is None else r
+            return -1 if r is None else done
         # ★ 硬闸门: 消耗金币 != 5538 → **绝不点快速进阶**(2026-11-02 用户口径)。
         #   「快速进阶」是一次打到极限品质, 按一下就把整管经验烧光 —— 实跑事故: 金币
         #   43966 的融合核弹先「告警」再照样点黄键, 经验当场见底。此处是「确认选料后、
@@ -1002,7 +1174,7 @@ def refine_row(sc: kit.Screen) -> int:
             log(f"⚠ 第 {rnd} 轮成本不是 5538(告警, GATE_BLOCK=False → 仍会点黄键) → 已留证")
         if not _tap(sc, "qa_go", "快速进阶"):
             r = skip_if_exp_low(sc, rnd)
-            return -1 if r is None else r
+            return -1 if r is None else done
         # 二次确认弹窗(可能因「今日不再提示」被勾过而不出现) → 只点绿确认, 不碰勾选框
         # ⭐ 2026-10-14 实跑踩坑: 只点**一次** sc.click 会**丢点击** —— 实测点完确认 6s 后
         #   弹窗还在(_quickadv_fail_claim_1.png)，而后面的 _tap(claim_btn) 一直等不到

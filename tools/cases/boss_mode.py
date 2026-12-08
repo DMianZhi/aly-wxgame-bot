@@ -3,7 +3,8 @@
 
     链路:
     首页 --(stage_btn 闯关模式)--> 关卡页 --(stage_boss)--> BOSS 列表
-    --> 选空间站(boss_stn_*) --> 站内点「闪击」(boss_flash) → 对话框(boss_flash_go)
+    --> 选空间站(boss_stn_*) --> 站内点「出击」(boss_flash/boss_flash_v2)
+        → 确认弹窗(boss_confirm_ok；旧版先出橙「闪击」对话框 boss_flash_go)
 
     ⚠ 每站闪击 3 次是**游戏默认次数**(对话框里就是 3，不用传)→ 「2 站 × 3 次 = 6 次/天」
       默认只跑「战机 + 装甲」两站(日常够用)；副武器/僚机用 --station 显式指名再跑。
@@ -17,6 +18,13 @@
     ⚠ 战斗间隙会短暂回站内页 → 连续 3 次(~6s)仍停留才算闪击真正打完
     ⚠ 技能要每 5.2s 点一次(不是进局点一下): 进局先过「资源加载中」页，那一下是空点
     ⚠ 站内页判定里「闪击键消失」= 次数用尽，用站内独有的「装备UP」键兑现(而非当成失败)
+    ⚠ 2026-11-09 站内按钮换皮：橙键文字「闪击」→「出击 ⚡x1」(815x1507 实帧,
+      logs/bossmode_20261109-081134.log 两站全「站内找不到闪击按钮」误判次数用尽)。
+      新裁 templates/boss_flash_v2.png(只含「出击」两字, 不含 ⚡/次数) —— 颜色变体
+      任一份命中即可, 旧模板保留兼容(超限挑战页仍是另一套 hyper_start, 不冲突)。
+      同一版本还把确认弹窗**前移**了: 点「出击」直接弹「是否使用 ⚡x1 进入战斗?」
+      (绿确认 0.911 / 蓝取消)，不再先出橙「闪击」对话框 → one_station 现在把
+      boss_confirm_ok 也当作“已弹窗”的判据(旧版两段式仍保留)。
 
 用法:
     uv run python tools/cases/boss_mode.py [--station 战机,装甲|cygnus,andro|all] [--dry]
@@ -81,7 +89,7 @@ def parse_stations(raw: str | None) -> list[str]:
 PLAN = """[dry] 计划:
   首页 --(stage_btn 闯关模式)--> 关卡页 --(stage_boss)--> BOSS 列表
   --> 选空间站(默认 战机+装甲 两站 = 6 次/天；--station 可指名 副武器/僚机 或 all)
-  --> 站内「闪击」(boss_flash) --> 对话框(boss_flash_go，次数=游戏默认 3)
+  --> 站内「出击」(boss_flash/v2) --> 确认弹窗(boss_confirm_ok；旧版先出 boss_flash_go)
   --> 钻石确认(boss_confirm_ok) --> 局内
   --> 每 5.2s 点一次右下角技能(battle_skill / 坐标兜底 740,1300) → 阵亡复活(钻石20)
       → 装备UP选择(boss_equipup_title → 默认项确认) → 结算页继续(boss_result_next)
@@ -103,7 +111,9 @@ def on_boss_list(sc: kit.Screen) -> bool:
 
 
 def on_station(sc: kit.Screen) -> bool:
-    """站内挑战页: 有「闪击」键；或次数用尽时闪击键消失，用站内独有的「装备UP」键兑现。
+    """站内挑战页: 有「闪击/出击」键；或次数用尽时闪击键消失，用站内独有的「装备UP」键兑现。
+
+    ⚠ 2026-11-09 起站内橙键文字是「出击」(boss_flash_v2)，旧模板仍是「闪击」。
 
     「装备UP」键在列表页会误命中仓库键(0.866)，所以阈值抬到 0.92。
     """
@@ -184,6 +194,17 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
             sc.click(btn, "闯关模式(stage_btn)")
             kit.nap(1.4)
         else:
+            # 2026-12-02 (logs/bossmode_20261202-093412.log): 跨夜后回首页游戏会
+            #   自动弹出「无尽限时小组赛」结算页（无返回键、非首页，page()=unknown），
+            #   旧分支直接放弃，战机/装甲两站全未完成 code=1。收尾 goto_home 本来就会
+            #   点「领取奖励」自愈(claim_group_rank)，把同样的自愈前移到入口判层。
+            if kit.claim_group_rank(sc):
+                log("检出小组赛结算页，点「领取奖励」离开后重判")
+                kit.nap(1.1)
+                continue
+            if kit.dismiss_group_popup(sc):
+                log("检出首页活动弹窗，关掉后重判")
+                continue
             log("未知页面(非首页/关卡页/BOSS列表/站内)，请人工确认")
             sc.shot(f"unknown_{key}")
             return False
@@ -218,20 +239,24 @@ def one_station(sc: kit.Screen, key: str) -> bool:
 
     fl = _find(sc, "boss_flash")
     if fl is None:
-        log(f"站内找不到「闪击」按钮 → {name} 今日次数可能已用尽，跳过")
+        log(f"站内找不到「出击/闪击」按钮 → {name} 今日次数可能已用尽，跳过")
         sc.shot(f"noflash_{key}")
         return False
-    sc.click(fl, "闪击(打开对话框)")
+    sc.click(fl, "出击(打开确认弹窗)")
     if sc.dry:
         return False
 
-    # 点闪击后有两条路: 正常出「闪击对话框」；或次数用尽弹「今日可攻打次数已耗尽」提示
-    go = na = None
+    # 点「出击」后有三种路（2026-11-09 起确认弹窗前移）:
+    #   ① 新版: 直接弹「是否使用 ⚡x1 进入战斗?」绿确认 (boss_confirm_ok)
+    #   ② 旧版: 橙「闪击」对话框 (boss_flash_go) → 再出钻石确认
+    #   ③ 次数用尽: 「今日可攻打次数已耗尽」提示 (boss_noattempts)
+    go = na = confirm = None
     deadline = kit.time.time() + 15
     while kit.time.time() < deadline:
-        go = _find(sc, "boss_flash_go")
-        na = _find(sc, "boss_noattempts")
-        if go is not None or na is not None:
+        st = sc.look("boss_flash_go", "boss_noattempts")
+        go, na = st["boss_flash_go"], st["boss_noattempts"]
+        confirm = _find(sc, "boss_confirm_ok", 0.90)   # 0.90 排除装备UP弹窗那个绿键(0.898)
+        if go is not None or na is not None or confirm is not None:
             break
         kit.nap(1.0)
     if na is not None:
@@ -241,23 +266,24 @@ def one_station(sc: kit.Screen, key: str) -> bool:
             sc.click(ok, "确认(次数耗尽提示)")
             kit.nap(1.1)
         return False
-    if go is None:
-        log("未出现闪击对话框，放弃本站")
+    if go is None and confirm is None:
+        log("未出现闪击/确认对话框，放弃本站")
         sc.shot(f"nodialog_{key}")
         return False
-    # 留证: 闪击对话框里选了几次(游戏默认 3 次不动) —— 事后可回看截图核对场次
+    # 留证: 对话框里的消耗/次数 —— 事后可回看截图核对场次
     sc.shot(f"flash_dialog_{key}")
-    sc.click(go, "闪击(确认，次数=游戏默认)")
-    kit.nap(1.4)
+    if go is not None:                          # 旧版两段式: 先点橙「闪击」，再等钻石确认
+        log(f"{name}: 旧版「闪击」对话框 → 点确认，等钻石确认")
+        sc.click(go, "闪击(确认，次数=游戏默认)")
+        kit.nap(1.4)
+        confirm = _find(sc, "boss_confirm_ok", 0.90)
 
-    ok = _find(sc, "boss_confirm_ok", 0.90)     # 0.90 排除装备UP弹窗那个绿键(0.898)
-    if ok is not None:
-        sc.shot(f"diamond_confirm_{key}")           # 留证: 钻石确认弹窗上的单价/数量
-        log(f"钻石确认弹窗「是否使用钻石进入战斗?」→ 确认 {ok}")
-        sc.click(ok, "确认(使用钻石)")
+    if confirm is not None:
+        log(f"确认弹窗「是否使用 ⚡x1 进入战斗?」→ 确认 {confirm}")
+        sc.click(confirm, "确认(进入战斗)")
         kit.nap(1.7)
     else:
-        log("未出现钻石确认弹窗(可能免费/次数已含)")
+        log("未出现确认弹窗(可能免费/次数已含)")
 
     # 保险: 确认后应离开站内页进入战斗，否则多半是次数已用尽
     t0 = kit.time.time()

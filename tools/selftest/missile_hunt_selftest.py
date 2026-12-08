@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-from wb import battle, kit, selftest_kit as st  # noqa: E402
+from wb import kit, selftest_kit as st  # noqa: E402
 from wb.cfg import SHOTS_DIR, TEMPLATE_PATH  # noqa: E402
 from tools.cases import missile_hunt as mh  # noqa: E402
 

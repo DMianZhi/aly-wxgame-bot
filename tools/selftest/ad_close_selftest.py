@@ -59,7 +59,9 @@ AD_CLAIM = "_adclaim_get.png"          # 「恭喜获得」结算页（广告页
 AD_GIVEUP_F = "_diag_explore_stuck.png"  # 广告页 + 「暂未获得奖励」确认框（2026-10-15 真帧）
 GRP_RANK = "_grp_rank_page.png"       # 「无尽限时小组赛」结算排行页（2026-10-28 三连挂现场）
 AD_TRYPLAY = "_ad_tryplay_end.png"    # 2026-11-04 新皮肤「试玩已结束/前往继续体验」橙底页
-AD_BENBEN = "_fs_fs_timeout4.png"    # 2026-11-05 「奔奔王国」可玩广告到账页（半透明药丸透树）
+AD_BENBEN = "_fs_fs_timeout4.png"
+AD_WXSHOP = "_ad_wxshop_playing.png"
+LOWCAP = "_act_act_no_panel.png"        # 2026-12-08 无尽闪击后的「本次挑战只能获得 N 挑战币」框  # 2026-12-07 微信小店/短视频皮肤（浅灰底白字「关闭」）    # 2026-11-05 「奔奔王国」可玩广告到账页（半透明药丸透树）
 FLOAT_Y = 260                          # 顶部广告浮层下界（真实浮层在基准 y≈100~170）
 
 
@@ -111,6 +113,20 @@ def scene_goto_home_recovers(rp):
     lay, note = _all_in_float(rp)
     good = ok and len(rp.events) >= 1 and lay
     return good, f"goto_home={ok} 点击={len(rp.events)} {note}（期望 True 且先关广告页）"
+
+
+def scene_goto_home_lowcap(rp):
+    """⑮ 收益衰减提示框 → goto_home 点「取消」清障（2026-12-08 act/rw/cr 四连挂）。
+
+    病根: 无尽第 2 次闪击弹「本次挑战只能获得 N 挑战币，是否继续挑战?」，该框没有右上 X，
+      只有「取消/继续」；旧清障把同屏的闪击面板 X 当体力弹窗 X，连点 200 次无效 →
+      框一直留在屏上，紧随的活跃度/奖励领取/社区奖励三条全被压暗挡住。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    ok = kit.goto_home(sc)
+    ev = rp.events
+    good = ok and len(ev) >= 1 and abs(ev[0][0] - 263) <= 40 and abs(ev[0][1] - 906) <= 40
+    return good, f"goto_home={ok} 事件={ev}（期望首击≈(263,906)「取消」后回首页）"
 
 
 def scene_goto_home_not_stuck(rp):
@@ -236,6 +252,22 @@ def scene_close_retry(rp):
     return ok, (f"动作={acts} 点击={clicks}（期望换点重试且落点变到药丸中心）{note}")
 
 
+def scene_close_wxshop(rp):
+    """①e 微信小店/短视频带货皮肤（浅灰底 + 灰胶囊白字「关闭」）→ 也能点「关闭」。
+
+    2026-12-07 现场（sweep_20261207-135923.log）: 该皮肤的字形路径 **0 分** ——
+    浅灰背景被 _bin_glyph 的 >=200 二值化整片点亮；颜色模板最好只有 0.751
+    → ad_flow 只看到「已获得奖励」→ 广告还在播就被判「广告层已消失」→ 免费扫荡卡
+    code=1、收尾还误点了带货「查看」。修: 新裁颜色变体 ad_close_v7（本帧 0.990，
+    负样本首页/商城/备战页 ≤0.80）。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    got = kit.close_ad_page(sc, settle=0.0)
+    lay, note = _all_in_float(rp)
+    ok = got and len(rp.events) == 1 and lay
+    return ok, f"close_ad_page={got} 事件={rp.events} {note}（浅底白字皮肤）"
+
+
 def scene_blind_pos(rp):
     """⑭ 35s 兜底「固定位」必须落在「关闭」药丸内（各皮肤）。
 
@@ -275,6 +307,7 @@ if __name__ == "__main__":
         ("①b 播完页 → 点「关闭」(旧皮肤)", [AD_DONE2], scene_close_done2),
         ("①c 「试玩已结束」新皮肤 → 点「关闭」", [AD_TRYPLAY], scene_close_tryplay),
         ("①d 奔奔王国皮肤 → 关闭点空后换点重试", [AD_BENBEN, AD_BENBEN], scene_close_retry),
+        ("①e 微信小店浅底皮肤 → 点「关闭」", [AD_WXSHOP], scene_close_wxshop),
         ("② 播放中页 → 也能关且只点浮层", [AD_PLAY], scene_close_playing),
         ("③ 首页帧 → 零点击", [HOME], scene_home_noop),
         ("④ goto_home 遇广告页 → 自愈回首页", [AD_DONE, HOME], scene_goto_home_recovers),
@@ -291,4 +324,5 @@ if __name__ == "__main__":
         ("⑬ 小组赛结算页 → 领取奖励 → 「恭喜获得」→ 领取 → 首页",
          [GRP_RANK, AD_CLAIM, HOME], scene_goto_home_group_rank),
         ("⑭ 35s 兜底固定位落在「关闭」药丸内", [HOME], scene_blind_pos),
+        ("⑮ 收益衰减提示框 → goto_home 点「取消」清障", [LOWCAP, HOME], scene_goto_home_lowcap),
     ])

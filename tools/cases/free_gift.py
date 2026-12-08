@@ -37,9 +37,17 @@ def goto_gift_page(sc: kit.Screen) -> bool:
     if sc.find("gift_page") is not None:
         log("已在礼包页")
         return True
+    kit.close_stamina_popup(sc)      # 遗留体力弹窗会盖住商城入口(2026-12-06 连带失败)
 
     if sc.find("gift_tab") is None:                 # 不在商城页 → 从首页进商城
         shop = sc.wait("shop", 10)
+        if shop is None:
+            # 2026-11-26 实踩(gift_20261126-090459.log): 上一个用例把游戏留在广告页，
+            # 首页标志全灭 → 直接判失败。先尽力回首页（goto_home 会顺手关广告页/
+            # 活动弹窗）再重试一次，救不回来才认输。
+            log("找不到商城入口 → 先试回首页再重试（可能被广告页/弹窗挡住）")
+            kit.goto_home(sc)
+            shop = sc.wait("shop", 10)
         if shop is None:
             log("找不到商城入口，可能不在首页")
             return False

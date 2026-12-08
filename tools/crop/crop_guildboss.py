@@ -9,6 +9,7 @@
     templates/gb_go.png     征讨页底部「出击」大键 (也当征讨页标志)
     templates/gb_done.png   结算页「挑战完成」大标题 (局内退出判据)
     templates/gb_ok.png     结算页「确定」键 (点它回征讨页)
+    templates/gb_ok_v2.png  结算页「确定结算」键 (2026-12-04 改版: 文案变了且挪到右下)
     templates/gb_armed_title.png  每期「本期战术武装」推荐弹窗标题 (2026-10-14；判 ARMED)
     templates/gb_notice.png  公示期提示行「公示期无法进行战队BOSS征讨」(2026-10-27；判 NOTICE)
     shots/guildboss*_crops.csv / *_montage.png
@@ -67,6 +68,8 @@ OK_BTN = (290, 1358, 265, 78)           # 结算页「确定」键
 ARMED = "_gb_armed.png"                 # 831x1506 实测帧: 征讨页 + 「本期战术武装」推荐弹窗
 ARMED_TITLE = (225, 472, 380, 96)       # 弹窗金色标题「本期战术武装」(自匹配 0.985)
 GS = "_gb_notice.png"                   # 818x1507 实测帧: 公示期征讨页(出击灰键 + 揭示行)
+DONE2 = "_gb_1204_done.png"             # 825x1507 实测帧: 2026-12-04 改版结算页
+OK_BTN_V2 = (462, 1360, 274, 74)        # 825x1507 帧坐标: 「确定结算」黄键(离开放弃本局)
 GS_NOTICE = (239, 1204, 365, 36)        # 818x1507 帧坐标(默认 ref=源图尺寸, 不换算)
 
 # 跨页核验: (模板, 帧, 说明, 期望命中[, 负样本上限])
@@ -128,6 +131,13 @@ def main() -> int:
         )
     else:
         print(f"[SKIP] 缺帧 {GS}（跳过公示期裁剪）")
+    if _have(DONE2):
+        weak += run_crop(
+            {"gb_ok_v2": (*OK_BTN_V2, "结算页「确定结算」键(2026-12-04 改版; 旧 gb_ok 只剩 0.612)")},
+            tag="guildboss_done2", shot=DONE2, reuse=["gb_done", "gb_go"],
+        )
+    else:
+        print(f"[SKIP] 缺帧 {DONE2}（跳过改版结算页裁剪）")
     if _have(ARMED):
         weak += run_crop(
             {"gb_armed_title": (*ARMED_TITLE, "每期「本期战术武装」推荐弹窗标题(判 ARMED)")},

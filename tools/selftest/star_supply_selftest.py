@@ -76,7 +76,7 @@ def case_layers(rp):
     sc = _sc()
     bad = []
     want = [ss.HOME, ss.STAGE, ss.STAIR, ss.STAIR, ss.PANEL, ss.GIFT, ss.GIFT]
-    for i, (f, exp) in enumerate(zip(LAYERS, want)):
+    for i, (f, exp) in enumerate(zip(LAYERS, want, strict=False)):
         rp.idx = i
         got = ss.state(sc)
         print(f"  [{'ok  ' if got == exp else '!!  '}] {f[10:]:22s} -> {got:6s} (期望 {exp})")

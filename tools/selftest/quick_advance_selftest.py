@@ -329,13 +329,18 @@ def case_exp_low(rp):
 
 
 class _Still:
-    """单帧假 Screen: cost_ok 只要 grab()。"""
+    """单帧假 Screen: cost_ok 只要 grab(); base_quality 还要 roi(基准坐标→帧)。"""
 
     def __init__(self, img):
         self.img = img
+        self.h, self.w = img.shape[:2]
 
     def grab(self, *_a, **_k):
         return self.img
+
+    def roi(self, x: int, y: int, w: int, h: int, img=None):
+        bx, by, bw, bh = _bot.ref_rect_to_client(x, y, w, h, self.w, self.h)
+        return (self.img if img is None else img)[by:by + bh, bx:bx + bw]
 
 
 def _patch_5538(img):
@@ -383,7 +388,7 @@ def case_cost_gate(rp):
         """用真帧当画布、识别层全打桩, 只看**控制流**。"""
         taps.clear()
         cols = iter([[2], []])          # 第 2 轮就「已无绿装」→ 放行路径恰好进阶 1 次
-        with mock.patch.object(qa, "green_cols", lambda s, im: next(cols, [])), \
+        with mock.patch.object(qa, "feed_cols", lambda s, im: next(cols, [])), \
                 mock.patch.object(qa, "panel_count", lambda s, i, im=None: 10), \
                 mock.patch.object(qa, "drain_slot", lambda s, i: 10), \
                 mock.patch.object(qa, "_enabled", lambda *_a, **_k: True), \
@@ -403,11 +408,18 @@ def case_cost_gate(rp):
     no_go = "qa_go" not in taps
     got_ok = flow(True)
     did_go = "qa_go" in taps
+
+    # ⑦c 口径回归(2026-11-23 晚): 基材品质**不再**预判 —— 紫基材+2白材料=5538 已实锤
+    #   (_probe_white_cost.png), 价格只由成本闸门仲裁。事故帧里有绿材料列,
+    #   feed_cols 必须能把它挑出来(否则会绕过闸门直接收手)。
+    feeds = qa.feed_cols(_Still(img), img)
+
     good = (neg is False and pos is True and got_block == qa.REFINE_SKIP and no_go
-            and got_ok == 1 and did_go)
+            and got_ok == 1 and did_go and len(feeds) >= 1)
     return good, (f"事故帧(43966)判={neg}(期望 False) 盖成5538后判={pos}(期望 True) "
                   f"闸门拦→返回={got_block}(期望 {qa.REFINE_SKIP}) 拦后点快速进阶={not no_go}(期望 False) "
-                  f"放行→进阶={got_ok}(期望 1) 放行点快速进阶={did_go}(期望 True)")
+                  f"放行→进阶={got_ok}(期望 1) 放行点快速进阶={did_go}(期望 True) "
+                  f"事故帧可喂列={feeds}(期望非空, 价格交给闸门)")
 
 
 class _MiniSc:

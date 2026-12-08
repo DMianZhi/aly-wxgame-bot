@@ -72,7 +72,7 @@ def case_layers(rp):
     sc = _sc()
     bad = []
     want = [gd.HOME, gd.GUILD, gd.DONATE, gd.POPUP, gd.DIALOG, gd.DIALOG, gd.NOCNT]
-    for i, (f, exp) in enumerate(zip(LAYERS, want)):
+    for i, (f, exp) in enumerate(zip(LAYERS, want, strict=False)):
         rp.idx = i                       # 直接指定帧（不靠点击推进）
         got = gd.state(sc)
         print(f"  [{'ok  ' if got == exp else '!!  '}] {f:28s} -> {got:7s} (期望 {exp})")

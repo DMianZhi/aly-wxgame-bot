@@ -213,7 +213,7 @@ def case_run_batch(_rp):
                                          encoding="utf-8") as f:
             f.write(FAKE_CASE)
             paths.append(f.name)
-    entries = [SimpleNamespace(repo=p, title=f"假用例{t}") for t, p in zip(("A", "B"), paths)]
+    entries = [SimpleNamespace(repo=p, title=f"假用例{t}") for t, p in zip(("A", "B"), paths, strict=False)]
     console = Console(record=True, width=120, force_terminal=False, no_color=True)
     try:
         m = __import__("wbtui.__main__", fromlist=["_run_batch"])
