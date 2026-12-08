@@ -1,0 +1,344 @@
+"""kit 的首页层：首页判定 / 体力与组队弹窗清障 / goto_home
+
+2026-12-08 从 wb/kit.py 拆出（原单文件 1767 行）。对外统一从 `wb.kit` 使用，
+子模块名带下划线不对外；kit.py 只做门面 re-export。
+"""
+from __future__ import annotations
+
+
+try:
+    from pyautogui import FailSafeException
+except Exception:                        # 无 GUI 环境(离线自检/CI) 的占位，永不抛出
+    class FailSafeException(Exception):  # type: ignore[no-redef]
+        pass
+
+
+from . import _kit_core as _c
+from ._kit_core import *  # noqa: F401,F403  TH/log/nap/now/Result/CaseTimeout 等公共件
+
+# goto_home 收尾时要能自愈「卡在广告页」：只用到 ads 里的两个纯读/点关函数。
+# ads 不反向依赖 home（只在注释里提到 goto_home），不会循环。
+from ._kit_ads import claim_if_present, close_ad_page  # noqa: E402
+# ---------------------------------------------------------------- 首页
+
+
+HOME_MARK = "stage_btn"     # 首页专属标志（nav_home 在寻宝/兑换/转盘子页也命中，不能用）
+BACK_KEY = "ral_back"       # 子页通用返回键
+HOME_CLOSE = "gd_close"     # 子页面板右上 X（面板类页面）
+HOME_NAV = "nav_home"       # 「回首页」直达键（寻宝 hub 等页没有 ral_back, 只有它）
+# 子页返回键同款兄弟(2026-10-11 补): 仓库/装备系页面**没有** ral_back/nav_home,
+# 只有自己那款返回键 —— quick_advance 收尾因此被留在背包页, 连累下一个用例
+# (friend_stamina 起点错乱)。goto_home 的后续候选。
+BACK_KEY_MORE = ("eq_back", "wc_res_back", "vk_back", "cg_close", "gd_close")
+
+# ⚠ 2026-10-25 新增: 「没有返回键的模态框」的通用右上 X。
+#   实况: 快速进阶面板上点错弹「所选经验材料不足，无法快速进阶」(只有「选择经验」/
+#   「快速扫荡」两个键 + 右上 X)，用例收尾时 goto_home 找不到真返回键 → 点了 0.906 的
+#   假阳性(页面纹丝不动) → 停手把游戏**留在这个模态框上** → 后面 6 个用例一开跑就
+#   「认不出的页面 → 中止」(2026-10-25 02:12~02:21 整批 code=1 就是这么来的)。
+#   该 X 实测被 boss_flash_close 0.990 / sweep_close 0.992 命中。
+POPUP_X = ("boss_flash_close", "sweep_close")
+POPUP_X_TH = 0.93            # 偏高: 只在真有 X 图标时才点，免得把普通页面戳坏
+# ⚠ 2026-10-15: 补 vk_back(秘钥工坊/虚空裂隙链) / cg_close(社区奖励面板X) /
+#   gd_close(子页面板X) —— 这些子页/面板**有自己的**返回键或关闭键,
+#   ral_back/nav_home 都不命中 → goto_home 无键可点 → 「找不到返回键, 停手」
+#   → 游戏被留在该页 → **后续所有用例连坐**(用户反馈"一个用例又把后续的全部卡了")。
+
+
+def _sig_of(img):
+    """一帧的粗指纹(降采样均值, 只用来判断"画面有没有变")。"""
+    if img is None or img.size == 0:
+        return None
+    h, w = img.shape[:2]
+    step_y, step_x = max(1, h // 24), max(1, w // 24)
+    return img[::step_y, ::step_x].astype("float32").mean(axis=(0, 1))
+
+
+def _page_sig(sc: Screen):
+    """页面粗指纹(仅用于判断"有没有换页", 不追求精确)。
+
+    ⚠ 用途: goto_home 的 stuck 判定。旧版"点过 BACK_KEY 但没回首页"就算 stuck,
+       但**逐层返回**(秘钥工坊→虚空裂隙→关卡页→首页)中间每一层都"没到首页",
+       于是第一次点击后就被判假阳性、后面只用 nav_home —— 而那些子页 nav_home
+       不生效 → 死循环 5 次、白耗 40s 后停手。(2026-10-15 用户日志实测)
+    """
+    return _sig_of(sc.grab())
+
+
+def _sig_changed(a, b, tol: float = 6.0) -> bool:
+    """两个页面指纹是否明显不同(阈值经验值: 同页噪声 <2, 换页 >15)。"""
+    if a is None or b is None:
+        return False
+    return float(abs(a - b).max()) > tol
+
+
+def is_home(sc: Screen) -> bool:
+    return sc.find(HOME_MARK) is not None
+
+
+# ------------------------------------------------ 体力购买弹窗（遗留弹窗的通用清障）
+# ⚠ 2026-12-06: fs(免费体力)跑完后把「体力购买」弹窗留在了首页 —— 该弹窗**不压暗**首页,
+#   stage_btn 满血可见 → is_home 判 True, 但弹窗把首页左侧「商城」入口整个盖住,
+#   于是紧随其后的 free_sweep / free_gift 全报「找不到商城入口」
+#   (logs/sweep_20261206-150330.log / gift_20261206-150346.log, 两张留证帧是同一张弹窗首页)。
+#   收尾 close_popup 之所以漏掉: 广告层刚消失时弹窗还在淡入, X 模板得分没到闸门
+#   → popup_open 判 False → 既不关弹窗, 也不认「业务页已回」。
+#   现补一条只认标题的强判据(正样本 1.000 / 无弹窗帧 0.364, 2026-12-06 实测),
+#   并让 goto_home 顺手清掉它 —— 任何用例的收尾/导航都能自愈, 不再连坐下一条。
+STAMINA_TITLE = "stamina_title"   # 弹窗标题条「体力购买」
+STAMINA_CLOSE = "stamina_close"   # 弹窗右上 X（美术轮换后实测 0.894）
+STAMINA_AUX_X = "sweep_close"     # 同款蓝 X（弹窗内 0.993, 首页假阳性 ≤0.904）
+STAMINA_TITLE_TH = 0.93
+STAMINA_CLOSE_TH = 0.95
+STAMINA_AUX_TH = 0.90
+# 标题中心 → X 中心的固定偏移（2026-12-06 真帧: 标题中心(423,421), X 中心(725,414)）
+STAMINA_X_FROM_TITLE = (302, -7)
+
+
+# ⚠ 2026-12-08 新增: 「本次挑战只能获得 N 挑战币 / 是否继续挑战?」收益衰减提示框（真帧
+#   shots/_act_act_no_panel.png）。无尽第 2 次闪击时弹出；它**没有右上 X**，只有「取消/继续」，
+#   而闪击面板的 X 与该框同屏 → 旧清障（stamina_popup_open 单独认 X）把面板 X 当体力弹窗，
+#   连点 200 次都无效 → 无尽 code=1，框一直留在屏上，紧随的 act/rw/cr 三条全被压暗挡住
+#   （2026-12-08 09:57~10:19 晨跑四连挂）。
+LOWCAP_TITLE = "wc_lowcap_title"   # 「本次挑战只能获得」/「是否继续挑战?」（变体 _v2）
+LOWCAP_TH = 0.90                   # 该帧 0.953；首页/准备页/商城/其它弹窗均未命中
+LOWCAP_GO = "cap_go"               # 「继续」（绿键，与挑战币上限框同款）
+LOWCAP_CANCEL = "cap_cancel"       # 「取消」（蓝键）
+
+
+def lowcap_popup_open(sc: Screen) -> bool:
+    """「本次挑战只能获得 N 挑战币，是否继续挑战?」收益衰减提示框是否在场。"""
+    return sc.find(LOWCAP_TITLE, th=LOWCAP_TH) is not None
+
+
+def dismiss_lowcap_popup(sc: Screen, *, allow: bool = False, settle: float = 0.8) -> bool:
+    """关掉收益衰减提示框：默认点「取消」（省钱），allow=True 点「继续」。
+
+    返回是否处理过（点了按钮）。绝不盲点：标题在但按钮认不出 → 返回 False 并留证。
+    """
+    if not lowcap_popup_open(sc):
+        return False
+    if sc.dry:
+        log(f"[dry] 会点「{'继续' if allow else '取消'}」关掉收益衰减提示框")
+        return True
+    hit = sc.find(LOWCAP_GO if allow else LOWCAP_CANCEL)
+    if hit is None:
+        log("收益衰减提示框在，但「取消/继续」没认出来 → 不盲点（留证）")
+        sc.shot("lowcap_no_btn")
+        return False
+    sc.click(hit, f"收益衰减提示框-{'继续' if allow else '取消'}")
+    _c.time.sleep(settle)
+    return True
+
+
+def stamina_popup_open(sc: Screen) -> bool:
+    """「体力购买」弹窗是否在场：标题(强) / X(强) / 通用蓝 X(辅助)。"""
+    if lowcap_popup_open(sc):
+        # 收益衰减提示框的 X 与体力弹窗同款（都是面板右上 X）→ 不排除就会死点 X 空转到收尾
+        return False
+    if sc.find(STAMINA_TITLE, th=STAMINA_TITLE_TH) is not None:
+        return True
+    if sc.find(STAMINA_CLOSE, th=STAMINA_CLOSE_TH) is not None:
+        return True
+    return sc.find(STAMINA_AUX_X, th=STAMINA_AUX_TH) is not None
+
+
+def close_stamina_popup(sc: Screen, *, retries: int = 2, settle: float = 0.7) -> bool:
+    """关掉「体力购买」弹窗（零消耗）。返回是否点了关闭。
+
+    ⚠ 弹窗不压暗首页 → 不关掉就会在 is_home 为 True 的情况下盖住商城入口,
+      把后续用例连坐（见上面 2026-12-06 的教训）。
+    """
+    if sc.dry:
+        if stamina_popup_open(sc):
+            log("[dry] 会点 X 关闭「体力购买」弹窗")
+            return True
+        return False
+    clicked = False
+    for _ in range(max(1, retries)):
+        if not stamina_popup_open(sc):
+            return clicked
+        x = sc.find(STAMINA_CLOSE, th=STAMINA_CLOSE_TH)
+        if x is None:
+            x = sc.find(STAMINA_AUX_X, th=STAMINA_AUX_TH)
+        if x is None:                      # 标题在、X 没认出来 → 按标题固定偏移取 X
+            t = sc.find(STAMINA_TITLE, th=STAMINA_TITLE_TH)
+            if t is None:
+                return clicked
+            x = (t[0] + STAMINA_X_FROM_TITLE[0], t[1] + STAMINA_X_FROM_TITLE[1], t[2])
+        sc.click(x, "关闭体力弹窗(清障)")
+        clicked = True
+        _c.time.sleep(settle)
+    return clicked
+
+
+GROUP_POPUP_JOIN = "grp_join"   # 首页常显弹窗「无尽限时小组赛」的「立即参加」
+GROUP_POPUP_X = "grp_x"         # 其右上角 X（等同「稍后参与」，不花钱、不消耗次数）
+GROUP_POPUP_LATER = "grp_later" # 其左下「稍后参与」
+
+# ⚠ 2026-10-28 新增: 「无尽限时小组赛」结算排行页（真帧 fixtures/_grp_rank_page.png）。
+#   该页**既不是首页、也没有任何返回键**（实测 stage_btn 0.378 / ral_back 0.667 /
+#   nav_home 0.513 / eq_back 0.532 / cg_close 0.732 / gd_close 0.633 / grp_x 0.797<0.93）
+#   —— 唯一出口是页底「领取奖励」黄键。不点它 → goto_home 空转 5 轮(~57s)后
+#   「找不到返回键，停手」，游戏被留在该页 → **后面所有用例连坐**。
+#   2026-10-28 09:10~09:19 实测: 无尽模式收尾回首页后游戏自动弹出本页，
+#   act/rw/cr 三条用例全部 code=1（5 张留证帧逐像素差 <1%，确认停在同一页）。
+GROUP_RANK_TITLE = "grp_rank_title"   # 本页页标「无尽限时小组赛」（判页证据）
+GROUP_RANK_CLAIM = "grp_rank_claim"   # 本页页底「领取奖励」（唯一出口 + 点击目标）
+# ⚠ 2026-11-23 新增: 周一「本周超频装备」弹窗（真帧 shots/_wk_hyper_popup.png）。
+#   周一随无尽挑战赛刷新，游戏会**叠两层**弹窗：底层「无尽挑战赛」（稍后参与/立即参加，
+#   与小组赛同一壳），上层再压一张「本周超频装备」装备预告 —— 它把 grp_x 的位置
+#   整个盖住，dismiss_group_popup 旧的「点 grp_x」够不到也关不掉 → 扫荡被双层弹窗卡死。
+WK_HYPER_TITLE = "wk_hyper_title"   # 弹窗标题「本周超频装备」（判层证据，白字紫底）
+WK_HYPER_GOTIT = "wk_hyper_gotit"   # 「知道了」黄键（点击目标）
+# ↑ 2026-10-25 补: 弹窗**盖在快速扫荡面板上**时，「立即参加」的底色跟首页版不同，
+#   实测分数掉到 0.83（模板含按钮周围的原背景）→ 旧的「立即参加 + X 双条件」判否，
+#   于是 sweep_stage 英雄模式第 3 轮导航失败退场，当天还剩 3 次双倍奖励没用掉。
+#   「稍后参与」是纯渐变蓝钮，跨底色稳定（同一帧 0.97+）→ 三选一的第二个身份证据。
+
+
+def dismiss_group_popup(sc: Screen) -> bool:
+    """关掉首页常显的「无尽限时小组赛」自动弹窗。
+
+    ⚠ 这不是可选优化：该弹窗会盖住首页标志(stage_btn)与通用返回键，导致
+      is_home() 判否 + goto_home() 找不到返回键直接 "停手" —— 2026-10-09 实测
+      boss_mode 收尾与 sweep_stage 收尾都因此卡住（活动开启后会周期性自动弹）。
+    判据（避免误关其它弹窗）：右上角 X ≥0.93，**且**「立即参加 / 稍后参与」任一 ≥0.90。
+    「且」不能省：X 是一张通用白 ✕，单看它会误关设置页/详情页。
+    ⚠ 2026-10-25：弹窗盖在扫荡面板上时「立即参加」只 0.83 → 加「稍后参与」当第二证据
+      （见 GROUP_POPUP_LATER 注释）。
+    """
+    # ⚠ 2026-11-23（周一实测）：周一随无尽挑战赛刷新会**先叠一层「本周超频装备」**，
+    #   它把 grp_x 盖住 → 必须先点「知道了」剥掉上层，再回到原判据关下层
+    #   （标题+黄键双证据：「知道了」与「领取奖励」等黄键同构，单看会串台）。
+    hyper = sc.look(WK_HYPER_TITLE, WK_HYPER_GOTIT, th=0.90)
+    if hyper.get(WK_HYPER_TITLE) is not None and hyper.get(WK_HYPER_GOTIT) is not None:
+        sc.click(hyper[WK_HYPER_GOTIT], "关闭「本周超频装备」弹窗(知道了)")
+        _c.time.sleep(0.8)
+        return True            # 下层「无尽挑战赛」留给调用方的重试循环按原判据关
+    st = sc.look(GROUP_POPUP_JOIN, GROUP_POPUP_LATER, GROUP_POPUP_X, th=0.90)
+    x = st.get(GROUP_POPUP_X)
+    if x is None or x[2] < 0.93:
+        return False
+    if st.get(GROUP_POPUP_JOIN) is None and st.get(GROUP_POPUP_LATER) is None:
+        return False
+    sc.click(x, "关闭「无尽限时小组赛」弹窗(稍后参与)")
+    _c.time.sleep(0.8)
+    return True
+
+
+def claim_group_rank(sc: Screen, *, th: float = TH_STRICT) -> bool:
+    """「无尽限时小组赛」结算排行页 → 点页底「领取奖励」离开该页。
+
+    为什么必须单列一条（不能靠通用返回键）:
+      该页没有 stage_btn(0.378)/ral_back(0.667)/nav_home(0.513)/grp_x(0.797<0.93)
+      → goto_home 无键可点，空转 5 轮后「停手」，把游戏留在该页 →
+      **后面所有用例连坐**（2026-10-28 09:10~09:19 act/rw/cr 三连 code=1 的根因）。
+      触发时机: 无尽模式收尾回到首页后，游戏会**自动弹出**本页（小组赛结算）。
+
+    判据是**双证据**（页标 + 页底黄键）: 「领取奖励」四个字在活动页/奖励中心也有，
+      单看它会误点；页标「无尽限时小组赛」是该页独有（负例最高 0.643）。
+    单击是纯领奖，不消耗次数、不花钱；领完通常会弹「恭喜获得」，
+      由 goto_home 的 claim_if_present 接手。
+    """
+    st = sc.look(GROUP_RANK_TITLE, GROUP_RANK_CLAIM, th=th)
+    title, btn = st.get(GROUP_RANK_TITLE), st.get(GROUP_RANK_CLAIM)
+    if title is None or btn is None or title[2] < th or btn[2] < th:
+        return False
+    sc.click(btn, "领取小组赛奖励(离开结算页)")
+    return True
+
+
+def _popup_x(sc: Screen):
+    """找「没有返回键的模态框」右上角 X（见 POPUP_X 注释）；没有就返回 None。"""
+    st = sc.look(*POPUP_X)
+    best = None
+    for nm in POPUP_X:
+        h = st.get(nm)
+        if h is not None and h[2] >= POPUP_X_TH and (best is None or h[2] > best[2]):
+            best = h
+    return best
+
+
+def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
+    """尽力回首页：点通用返回键，直到首页标志出现。dry 模式只记录。
+
+    2026-10-10 补 nav_home 回退: 寻宝 hub 等页**没有** ral_back(只有「回首页」直达键)
+    → 旧版回不去、游戏被留在半路，下一个用例起点错乱(free_rally/ free_treasure 全被
+    连累)。ral_back 找不到就试 nav_home(子页 0.975+, 首页标志 stage_btn 已先行拦截)。
+    2026-10-11: 找不到返回键不再立即放弃 —— 领取/转场动画期间所有键都检不到
+    (claim_reward 收尾实测: 2s 后页面自己就回首页了) → 等一拍再找, 连续找不到才停手。
+    2026-10-11 再修: BACK_KEY 点击无效就换 nav_home —— 寻宝 hub 的底部页签布局
+    没有真返回键, ral_back 在 (728,1439) 假命中 0.967 实际是页签栏(free_treasure
+    收尾连点 5 次全在切页签, 死活出不去; nav_home (86,216) 0.980 才是正路)。
+    """
+    stuck = False     # 上层键点过但**页面毫无变化**(命中可能是当前页的假阳性)
+    last_sig = None   # 上次点击**前**的页面指纹(用于判断这次点击是否真起作用)
+    for i in range(tries):
+        # 收益衰减提示框（无尽闪击后遗留）会压暗整页 → 先点「取消」清掉（2026-12-08）
+        if not sc.dry and dismiss_lowcap_popup(sc):
+            stuck = False
+            _c.time.sleep(wait)
+            continue
+        # 遗留的「体力购买」弹窗**不压暗**首页(is_home 照样 True)却盖住商城入口 → 必须先清
+        if not sc.dry and close_stamina_popup(sc):
+            stuck = False
+            _c.time.sleep(wait)
+            continue
+        if is_home(sc):
+            if i:
+                log("已回首页")
+            return True
+        if dismiss_group_popup(sc):
+            stuck = False
+            continue
+        if close_ad_page(sc):      # 广告页(看完没关) → 点「关闭」；不处理就找不到返回键、直接停手
+            stuck = False
+            continue
+        if claim_if_present(sc):   # 「恭喜获得」结算页 → 点「领取」(不领也是死路: 没返回键)
+            stuck = False
+            continue
+        if claim_group_rank(sc):   # 「无尽限时小组赛」结算页 → 点「领取奖励」(该页无任何返回键)
+            stuck = False
+            _c.time.sleep(wait)
+            continue
+        if sc.dry:
+            log(f"[dry] 会点 返回键({BACK_KEY}) 回首页")
+            return True
+        # ⚠ 关键(2026-10-15): 只要**页面变了**就说明上一下点击有效 ——
+        #   逐层返回时中间每一层都"不在首页", 不能因此判成假阳性而弃用 BACK_KEY。
+        sig = _page_sig(sc)
+        if _sig_changed(last_sig, sig):
+            stuck = False
+        if stuck:
+            # 上一拍点了页面**毫无变化** → 大概率是「既没返回键、页面也认不出」的模态框
+            # (如「所选经验材料不足」) → 试通用右上 X（只在卡住时才多花这一次抓屏匹配）
+            x = _popup_x(sc)
+            if x is not None:
+                last_sig = sig
+                sc.click(x, "关闭弹窗(通用 X)")
+                _c.time.sleep(wait)
+                continue
+        # ⚠ 性能: sc.find 每次都会**重新抓屏**, 旧版这里 5 个候选各抓一次 × 5 轮
+        #   = 25 次全图匹配 → 实测每个用例开头白耗 **50s**。改用 look 一次抓屏批量查。
+        cands = (HOME_NAV, *BACK_KEY_MORE) if stuck else (BACK_KEY, HOME_NAV, *BACK_KEY_MORE)
+        st = sc.look(*cands)
+        back = None
+        for nm in cands:          # 按优先级取第一个命中(BACK_KEY 优先)
+            if st.get(nm) is not None:
+                back = st[nm]
+                break
+        if back is None:
+            if i >= tries - 1:
+                sc.shot("goto_home_stuck")     # ⭐ 留证: 下次能看清到底卡在哪页
+                log("[warn] 找不到返回键，停手（请手动回首页）")
+                return False
+            _c.time.sleep(wait)
+            continue
+        last_sig = sig       # 记住"点击前"的指纹
+        sc.click(back, f"返回(第{i + 1}次)")
+        stuck = True
+        _c.time.sleep(wait)
+    return is_home(sc)
+
+

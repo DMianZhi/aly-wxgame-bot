@@ -42,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from wb import bscore, bot  # noqa: E402
 from wb import kit, selftest_kit as st  # noqa: E402
 from tools.cases import endless_world as ew  # noqa: E402
+from wb import endless_buy as eb  # 2026-12-08: 买道具已拆到 wb/endless_buy.py，落盘路径 patch 它
 
 # 夹具（实测真帧）—— 缺哪个该场景就 SKIP，不计入分母
 #   得分帧用 bscore_*（真值写在文件名里，且是 wb/bscore.py 自检的同一批）
@@ -120,7 +121,7 @@ def case_first_miss(rp):
     miss = any(not v for _, v in reads)              # 真的过了「未达」那一段
     waited = first is not None and t0 >= first + 0.6 * ew.SCORE_POLL   # 首达标后又等一轮=复核
     by_score = t0 <= BM - 0.5                        # 不是靠超时兜底拖的（否则判据没起作用）
-    coords_ok = all(all(abs(a - b) <= 6 for a, b in zip(d, DRAG)) for d in rp.drags)
+    coords_ok = all(all(abs(a - b) <= 6 for a, b in zip(d, DRAG, strict=False)) for d in rp.drags)
     good = (why == "finish" and len(rp.drags) == 2 and coords_ok
             and miss and waited and by_score)
     return good, (f"局内: 结束={why} 拖拽={len(rp.drags)}次(期望2) "
@@ -156,7 +157,7 @@ def case_settle(rp):
     got = rp.real_clicks
     exp = [(410, 1323), (731, 1475)]           # 实跑实测坐标
     near = len(got) == len(exp) and all(abs(g[0] - e[0]) <= 8 and abs(g[1] - e[1]) <= 8
-                                        for g, e in zip(got, exp))
+                                        for g, e in zip(got, exp, strict=False))
     good = ok and near and win is True
     return good, f"结算→战绩: ok={ok} 点击={got} 期望≈{exp} 胜负={win}(期望 True)"
 
@@ -171,7 +172,7 @@ def case_settle_reward(rp):
     got = rp.real_clicks
     exp = [(415, 1286), (731, 1475)]           # 领取键 / 返回键（真帧实测坐标）
     near = len(got) == len(exp) and all(abs(g[0] - e[0]) <= 8 and abs(g[1] - e[1]) <= 8
-                                        for g, e in zip(got, exp))
+                                        for g, e in zip(got, exp, strict=False))
     good = ok and near and win is True
     return good, f"奖励页→战绩: ok={ok} 点击={got} 期望≈{exp} 胜负={win}(期望 True)"
 
@@ -193,6 +194,28 @@ def case_dry(rp):
     return good, (f"dry: 局内结束={why} run={ok} 点击={rp.real_clicks} 拖拽={rp.drags} "
                   f"写盘={rp.shots} (后三者都要空)")
 
+
+def case_capped(rp):
+    """⑧ 今日挑战币已满（capped）→ 当日正常收尾，不判失败。
+
+    2026-12-07 实跑：第 1 次胜利后挑战币达上限，第 2 次点「参赛」弹「已达上限」→
+    脚本点取消（省钱，正确）→ 旧版 run 返回 done==rounds(1==2) → code=1 误报失败。
+    capped 是「今天没得打了」的正常降级：直接结束，退出码 0。
+    """
+    calls = []
+    orig = ew.one_round
+
+    def fake(sc, i, rounds, allow):
+        calls.append(i)
+        return True if i == 1 else 'capped'
+
+    ew.one_round = fake
+    try:
+        ok = ew.run(_sc(dry=False), kit.Args(max=2))
+    finally:
+        ew.one_round = orig
+    good = ok and calls == [1, 2]
+    return good, f"run={ok} 轮次={calls}（期望 [1,2] 且 True: capped 不算失败）"
 
 def case_lock(rp):
     """⑦ 并发锁互斥（一轮要花 💎20，重复实例必须挡住）。"""
@@ -216,15 +239,25 @@ class _PrepStub:
         self.h, self.w = frame.shape[:2]
         self.rect = st.RECT
         self.dry = False          # buy_items 找不到锚点会走 scroll_list(sc)，那里读 sc.dry
+        self._bbuy = False        # 批量购买弹窗模拟：点价格键开、点确认/X 关
 
     def find(self, name, th=None):
+        if name == 'bbuy_title':
+            return (5, 5, 0.99) if self._bbuy else None
         return self.rows.get(name)
 
-    def grab(self):
+    def grab(self, **_k):
         return self.frame
 
     def click_at(self, x, y, what):
         self.clicks.append((x, y, what))
+        if '价格键' in what:
+            self._bbuy = True
+        elif '确认购买' in what or '关闭X' in what:
+            self._bbuy = False
+
+    def shot(self, *a, **k):
+        return None
 
     def drag_base(self, *a, **k):
         self.drags.append(a)
@@ -284,9 +317,15 @@ def case_buy_enough(rp):
     buy_items：灰烬必须 0 次点击（另两件照读数正常买，也一并报出来，免得「买了不该
     买的」被总次数掩盖）。全件 ≥3 的老真帧已丢失（见 PREP 注释）。
     """
-    f = _prep_frame(PREP)
-    stub = _PrepStub(f, PREP_ROWS)
-    ew.buy_items(stub)
+    import tempfile
+    orig_done = eb.FIRE_DONE
+    eb.FIRE_DONE = Path(tempfile.mkdtemp()) / '.endless_fire.done'
+    try:
+        f = _prep_frame(PREP)
+        stub = _PrepStub(f, PREP_ROWS)
+        ew.buy_items(stub)
+    finally:
+        eb.FIRE_DONE = orig_done
     per: dict[str, int] = {}
     for _, _, what in stub.clicks:
         per[what.split(" ")[0]] = per.get(what.split(" ")[0], 0) + 1
@@ -320,25 +359,63 @@ def case_buy_unk(rp):
 
 
 def case_buy_short(rp):
-    """⑩ 不足才买：持有 1 → 各补 2 次；徽标认不出 → 保守一次不点；无徽标 → 按 0 件各买 3 次。"""
-    orig = ew.icount.held
+    """⑩ 2026-12-02 批量弹窗口径: 持有 1 → 钻件买 1(价格键+-10+确认=3击)、金币件买 10(价格键+确认=2击)；
+    徽标认不出 → 保守一次不点；无徽标 → 按 0 件同「持有 1」。"""
+    orig, orig_done = ew.icount.held, eb.FIRE_DONE
+    import tempfile
     lines, bad = [], 0
-    plan = [((1, 0.9, True), 2, "持有 1 件"), ((None, 0.5, True), 0, "认不出"), ((None, 0.0, False), 3, "无徽标")]
+    plan = [((1, 0.9, True), 7, "持有 1 件"), ((None, 0.5, True), 3, "认不出(烈火保底仍买1)"),
+            ((None, 0.0, False), 7, "无徽标")]
     try:
         for ret, each, tag in plan:
-            ew.icount.held = lambda *a, **k: ret
+            # 每行都用全新临时目录：上一行买完会落盘，不重置则下行保底被判「今日已买」
+            eb.FIRE_DONE = Path(tempfile.mkdtemp()) / '.endless_fire.done'
+            ew.icount.held = lambda *a, ret=ret, **k: ret
             stub = _PrepStub(_prep_frame(), PREP_ROWS)
             ew.buy_items(stub)
-            want_n = 3 * each
-            okk = len(stub.clicks) == want_n
-            xs = {c[0] for c in stub.clicks}
-            if okk and stub.clicks:
-                okk = len(xs) == 1                # 同一价格键 x（只换算 x，y 取帧内检测）
+            # 逐件核对点击数: 炽焰冲击 3 击(买1) / 烈火 2 击(买10) / 灰烬 2 击(买10)
+            per: dict[str, int] = {}
+            for _, _, what in stub.clicks:
+                per[what.split(" ")[0]] = per.get(what.split(" ")[0], 0) + 1
+            okk = len(stub.clicks) == each
+            if each == 7:
+                okk = okk and per.get("炽焰冲击💎20") == 3 and per.get("烈火💰200") == 2 \
+                    and per.get("灰烬💰800") == 2
+            elif each == 3:      # 认不出: 只有烈火保底买 1（其余两件保守不买）
+                okk = okk and per.get("烈火💰200") == 3 and "炽焰冲击💎20" not in per \
+                    and "灰烬💰800" not in per
             bad += 0 if okk else 1
-            lines.append(f"{tag}→{len(stub.clicks)}次(期望{want_n}){'✓' if okk else '✗'}")
+            lines.append(f"{tag}→{len(stub.clicks)}击(期望{each}){'✓' if okk else '✗'}{per if each else ''}")
     finally:
-        ew.icount.held = orig
+        ew.icount.held, eb.FIRE_DONE = orig, orig_done
     return bad == 0, " ".join(lines)
+
+
+def case_buy_fire_daily(rp):
+    """⑫ 每日保底烈火: 持有 ≥3 且今日未买 → 仍买 1 个(3击)并落盘；同日再跑 → 不买(0击)。"""
+    import tempfile
+    orig_held, orig_done = ew.icount.held, eb.FIRE_DONE
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            eb.FIRE_DONE = Path(td) / '.endless_fire.done'
+            ew.icount.held = lambda *a, **k: (5, 0.9, True)      # 烈火持有 5(≥3)
+            orig_anchors = ew.BUY_ANCHORS
+            ew.BUY_ANCHORS = tuple(a for a in orig_anchors if a[0] == 'prep_it_fire')
+            try:
+                stub1 = _PrepStub(_prep_frame(), {'prep_it_fire': (702, 697)})
+                ew.buy_items(stub1)
+                per1 = [w for _, _, w in stub1.clicks]
+                ok1 = (len(stub1.clicks) == 3 and any('确认购买×1' in w for w in per1)
+                       and eb.FIRE_DONE.is_file())
+                stub2 = _PrepStub(_prep_frame(), {'prep_it_fire': (702, 697)})
+                ew.buy_items(stub2)
+                ok2 = not stub2.clicks
+            finally:
+                ew.BUY_ANCHORS = orig_anchors
+        return ok1 and ok2, (f"首日: {len(stub1.clicks)}击(期望3, 含确认×1+落盘)={'✓' if ok1 else '✗'} "
+                             f"同日再跑: {len(stub2.clicks)}击(期望0)={'✓' if ok2 else '✗'}")
+    finally:
+        ew.icount.held, eb.FIRE_DONE = orig_held, orig_done
 
 
 SCENES = [
@@ -352,10 +429,12 @@ SCENES = [
     ("奖励页领取 → 战绩页返回", [F["reward"], F["win"]], case_settle_reward),
     ("已回世界竞赛页不重复点", [F["arena"]], case_settle_already),
     ("dry 零副作用", [F["hi"]], case_dry),
+    ("挑战币已满 → 正常收尾(不判失败)", [F["arena"]], case_capped),
     ("并发锁互斥", [F["arena"]], case_lock),
     ("买道具: 持有 7(≥3) 不买（真帧徽标）", [PREP], case_buy_enough),
     ("买道具: 徽标读不出 → 保守不买（2026-10-17 真帧: 徽标「4」无字形）", [PREP_UNK], case_buy_unk),
-    ("买道具: 不足才买/认不出不买", [PREP], case_buy_short),
+    ("买道具: 不足才买(1/10)/认不出不买", [PREP], case_buy_short),
+    ("买道具: 烈火每日保底 1 个（同日再跑不买）", [PREP], case_buy_fire_daily),
 ]
 
 

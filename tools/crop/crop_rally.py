@@ -32,7 +32,7 @@ sys.path.insert(0, str(APP))
 import cv2  # noqa: E402
 
 from wb.cfg import SHOTS_DIR, TEMPLATES_DIR  # noqa: E402
-from wb.croplab import _match_one, run_crop  # noqa: E402
+from wb.croplab import _match_one, region_score, run_crop  # noqa: E402
 
 PAGE = "_rec_rally_page.png"        # 十年集结页 (宝箱未领)
 CHEST = "_rec_rally_chest.png"      # 召集宝箱弹窗 (Lv15 未领)
@@ -82,15 +82,6 @@ REGION = [
 ]
 
 
-def _region_score(shot: str, box: tuple[int, int, int, int], name: str) -> float:
-    img = cv2.imread(str(SHOTS_DIR / shot))
-    x, y, w, h = box
-    region = img[y:y + h, x:x + w]
-    tpl = cv2.imread(str(TEMPLATES_DIR / f"{name}.png"))
-    if tpl is None or region.size == 0 or tpl.shape[0] > h or tpl.shape[1] > w:
-        return -1.0
-    return float(cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED).max())
-
 
 def cross_check() -> int:
     """跨页/跨状态区分度核验: 打印关键分数, 返回失败数。"""
@@ -103,7 +94,7 @@ def cross_check() -> int:
         bad += 0 if ok else 1
         print(f"[{'ok  ' if ok else '!!  '}] {name:16s} vs {shot:26s} {score:.4f} ({note})")
     for name, shot, box, note in REGION:
-        score = _region_score(shot, box, name)
+        score = region_score(shot, box, name)
         ok = score <= NEG_LIMIT
         bad += 0 if ok else 1
         print(f"[{'ok  ' if ok else '!!  '}] {name:16s} in {note:22s} {score:.4f} (区域内不该命中)")

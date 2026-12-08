@@ -244,12 +244,12 @@ def fake_clock():
             ...
     """
     shim = _ShimTime(_time)
-    orig = _kit.time
-    _kit.time = shim
+    orig = _kit._core.time
+    _kit.use_clock(shim)
     try:
         yield shim
     finally:
-        _kit.time = orig
+        _kit.use_clock(orig)
 
 
 @contextlib.contextmanager
@@ -259,15 +259,19 @@ def replay(frames: list[str], *, holds: dict[int, float] | None = None):
 
     rp = Replay(frames, holds=holds)
     shim = _ShimTime(_time)
-    orig = (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy, _kit.time,
-            cv2.imwrite)
-    _kit._LOG_ENABLED = False      # 自检不落盘（否则每份自检都刷一个 logs/*.log）
+    orig = (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy, _kit._core.time,
+            cv2.imwrite, _bot.find_game_window)
+    _kit.set_log(False)            # 自检不落盘（否则每份自检都刷一个 logs/*.log）
     _kit.close_case_log()
     _bot.grab_window = rp.grab
     _bot.click_xy = rp.click
     _bot.configure_mouse = rp.configure_mouse
     _bot.drag_xy = rp.drag
-    _kit.time = shim
+    _kit.use_clock(shim)
+    # ⭐ 2026-12-08: 自检必须**完全离线** —— kit.open_screen 走 find_game_window，
+    #   以前游戏窗口没开时整排场景都报「找不到游戏窗口」（今天就是这么发现的）。
+    #   这里给固定客户区（与夹具帧同口径），取帧/点击仍由 Replay 接管。
+    _bot.find_game_window = lambda *a, **k: _bot.WinRect(*RECT)
     rp.clock = shim.now
     # 留证截图不真落盘，只记账（自检必须零副作用）
     cv2.imwrite = lambda path, _img: (rp.events.append((-1, -1, f"shot:{Path(path).name}")), True)[1]
@@ -275,8 +279,8 @@ def replay(frames: list[str], *, holds: dict[int, float] | None = None):
         yield rp
     finally:
         (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy,
-         _kit.time, cv2.imwrite) = orig
-        _kit._LOG_ENABLED = True
+         _kit._core.time, cv2.imwrite, _bot.find_game_window) = orig
+        _kit.set_log(True)
 
 
 def scene(name: str, frames: list[str], fn, *, quiet: bool = False,
@@ -294,7 +298,6 @@ def scene(name: str, frames: list[str], fn, *, quiet: bool = False,
 
             traceback.print_exc()
             ok, note = False, f"异常 {type(e).__name__}: {e}"
-    tag = "PASS" if ok else "FAIL"
     if not quiet or not ok:
         print(f"[{'ok  ' if ok else 'FAIL'}] {name} —— {note}")
     return "pass" if ok else "fail"
@@ -309,8 +312,8 @@ def _uniform_shift(got, expect):
     """
     if not got:
         return None
-    dxs = sorted(g[0] - e[0] for g, e in zip(got, expect))
-    dys = sorted(g[1] - e[1] for g, e in zip(got, expect))
+    dxs = sorted(g[0] - e[0] for g, e in zip(got, expect, strict=False))
+    dys = sorted(g[1] - e[1] for g, e in zip(got, expect, strict=False))
     n = len(dxs)
     dx, dy = dxs[n // 2], dys[n // 2]                    # 取中位数抗离群
     spread = 4                                           # 各点之间允许的额外抖动
@@ -329,7 +332,7 @@ def check_clicks(tag: str, got, expect, tol: int = 6, shift_tol: int = 20) -> bo
     if len(got) != len(expect):
         print(f"[!!] {tag}: 点击次数 {len(got)} != 期望 {len(expect)}  got={got} exp={expect}")
         return False
-    bad = [(g, e) for g, e in zip(got, expect)
+    bad = [(g, e) for g, e in zip(got, expect, strict=False)
            if abs(g[0] - e[0]) > tol or abs(g[1] - e[1]) > tol]
     if not bad:
         print(f"[ok] {tag}: 点击 {got} 与期望一致")

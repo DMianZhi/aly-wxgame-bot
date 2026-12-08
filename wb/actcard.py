@@ -110,6 +110,29 @@ def pick_near(sc: kit.Screen, tpl: str, pred, what: str, tol: float = NEAR_TOL):
     return best
 
 
+def flash_greyed(sc: kit.Screen, pt, *, half_w: int = 40, half_h: int = 12) -> bool:
+    """预测点处的「闪击」键是否**灰置**（该卡今日关闭/未到开放日，按钮整体变灰）。
+
+    2026-11-26 实踩(laser_20261126-095225.log): 激光迷宫每周二/周四关闭，
+      卡上的闪击/挑战键变灰、模板 mh_flash 不命中 → 退回预测点盲点灰键，
+      弹不出对话框 → 误报「未出现闪击对话框」code=1。
+    实测(同日留证帧 _laser_nodialog.png): 灰置键 BGR≈(114,124,122)、通道极差均值≈17；
+      可点橙键 ≈(15,91,203)、极差≈187。阈值 60 两侧余量充足。
+    """
+    img = sc.grab(fresh=True)
+    if img is None:
+        return False
+    x, y = int(pt[0]), int(pt[1])
+    h, w = img.shape[:2]
+    x0, x1 = max(0, x - half_w), min(w, x + half_w)
+    y0, y1 = max(0, y - half_h), min(h, y + half_h)
+    if x1 <= x0 or y1 <= y0:
+        return False
+    p = img[y0:y1, x0:x1].astype(int)
+    sat = float((p.max(axis=2) - p.min(axis=2)).mean())
+    log(f"闪击键预测点颜色通道极差 {sat:.0f}（<60 = 灰置关闭）")
+    return sat < 60
+
 def pick_flash(sc: kit.Screen, title_tpl: str, off, calib,
                flash_tpl: str = "mh_flash"):
     """该卡的「闪击」键: 卡标题锚点 + 偏移 → 最近命中；无命中才退回预测点。
@@ -203,6 +226,28 @@ def _close_dialog_quiet(sc: kit.Screen) -> None:
         sc.shot("dialog_no_x")
 
 
+def run_or_dry(sc: kit.Screen, *, page_fn, pick_hard, pick_flash, one_round_fn) -> bool:
+    """用例统一入口: --dry 只报「会点什么」(不点击)，否则真跑一轮。
+
+    抽自 laser_maze / meteor_trap 逐字重复的 run()（2026-12-08 整理）。
+    page_fn/pick_hard/pick_flash 由用例传入（各自的模板名不同）。
+    """
+    if not sc.dry:
+        return one_round_fn(sc)
+    p = page_fn(sc)
+    log(f"当前页面 {p}")
+    if p in ("actpage", "dialog"):
+        h = pick_hard(sc)
+        fl = pick_flash(sc)
+        log("[dry] 极难页签: " + (f"会点 {h[:2]} (score={h[2]:.3f})" if h
+                                else "未命中(沿用当前难度)"))
+        log("[dry] 闪击键: " + (f"会点 {fl[:2]} (score={fl[2]:.3f})" if fl
+                               else "未命中(需先导航到活动关卡页)"))
+    else:
+        log("[dry] 需先导航到活动关卡页(首页→闯关模式→活动关卡)")
+    log("[dry] 计划输出完毕(未点击)")
+    return True
+
 def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
               flash_off, flash_calib, timeout: float = 480.0,
               before_flash=None) -> bool:
@@ -226,6 +271,11 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
             log(f"活动关卡页找不到该卡标题({title_tpl}) → 跳过")
             sc.shot("no_card")
             return False
+        if fl[2] == 0.0 and flash_greyed(sc, fl):
+            # 模板未命中退回预测点时，先确认不是「灰置关闭日」再盲点 ——
+            # 灰键点了没反应，干等 15s 只会误报「未出现闪击对话框」(2026-11-26 实踩)
+            log("闪击键灰置（该卡今日关闭/未到开放日）→ 跳过(不算失败)")
+            return True
         sc.click(fl, "闪击(打开对话框)")
         if sc.dry:
             return False

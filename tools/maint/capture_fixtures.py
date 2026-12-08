@@ -52,7 +52,7 @@ def _client(hwnd: int) -> tuple[int, int]:
 def resize_client(rect: bot.WinRect, w: int, h: int, tries: int = 5) -> bot.WinRect:
     """把游戏窗口的**客户区**调成 w×h（自检夹具的原始尺寸）。"""
     user32 = ctypes.windll.user32
-    HWND_TOP, SWP_NOSIZE, SWP_NOMOVE = 0, 1, 2
+    HWND_TOP = 0
     for _ in range(tries):
         cur = bot.find_game_window(GAME_TITLE, "")
         if cur is None:
@@ -737,7 +737,6 @@ def cap_claim(sc: kit.Screen) -> list[str]:
     两个「首页」帧从同一屏各顾各的入口而存（_act2_act2_home / _rw3_step0_home）。
     领取都是**每日免费**奖励，不花钱。
     """
-    import tools.cases.claim_activity as ca
     import tools.cases.claim_reward as cr
 
     out: list[str] = []

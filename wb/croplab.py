@@ -142,6 +142,22 @@ def _match_one(target: np.ndarray, tpl_path: Path) -> tuple[float, int, int]:
     return float(score), loc[0] + tw // 2, loc[1] + th // 2
 
 
+def region_score(shot: str, box: tuple[int, int, int, int], name: str) -> float:
+    """在截图 shot 的 box(x,y,w,h) 区域内匹配 templates/<name>.png，返回最高分。
+
+    抽自 4 份 crop_* 里逐字重复的 _region_score（2026-12-08 整理）：
+    "区域内不该命中" 的负例核验用；模板比区域大 / 区域为空 → -1.0。
+    """
+    img = cv2.imread(str(SHOTS_DIR / shot))
+    x, y, w, h = box
+    if img is None:
+        return -1.0
+    region = img[y:y + h, x:x + w]
+    tpl = cv2.imread(str(TEMPLATES_DIR / f"{name}.png"))
+    if tpl is None or region.size == 0 or tpl.shape[0] > h or tpl.shape[1] > w:
+        return -1.0
+    return float(cv2.matchTemplate(region, tpl, cv2.TM_CCOEFF_NORMED).max())
+
 def live_target() -> tuple[np.ndarray | None, str]:
     """PrintWindow 抓当前游戏窗口; 窗口不在则返回 None。"""
     rect = find_game_window(CONF.title_keyword, CONF.process_name)
@@ -251,7 +267,6 @@ def run_crop(
 
     live, live_tag = live_target()
     assert live is not None
-    same_page = live.shape[:2] == (src_img.height, src_img.width)
     weak = verify(tiles, src_path, None, "src-self", min_score=min_score)
     if live is not None:
         scores = [_match_one(live, TEMPLATES_DIR / f"{n}.png")[0] for n, _, _ in tiles]

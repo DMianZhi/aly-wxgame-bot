@@ -39,7 +39,7 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from wb import bot as _bot  # noqa: E402
-from wb.cfg import CONF, SHOTS_DIR, TEMPLATES_DIR  # noqa: E402
+from wb.cfg import SHOTS_DIR, TEMPLATES_DIR  # noqa: E402
 from wb.croplab import Crop, crop_all, montage, save_csv  # noqa: E402
 
 SRC = "_fs_fs_timeout4.png"     # 2026-11-05 免费体力第 4 轮留证（832x1507）

@@ -25,3 +25,10 @@ Thumbs.db
 
 # ---- 运行日志：不入库（每次跑都新生成一堆带时间戳的文件）----
 logs/
+
+# ---- 工具/缓存目录（2026-12-08 整理：此前只在本地存在，未忽略）----
+.scratch/
+.bash-output/
+.pycell-cache/
+.ruff_cache/
+.sandbox-bg/

@@ -46,7 +46,6 @@ def hp_ratio(live) -> float:
 def drag_plane(rect) -> None:
     """拟人分段拖拽: 飞机 -> 技能键上方。"""
     sx, sy = rect.x + PLANE[0], rect.y + PLANE[1]
-    tx, ty = rect.x + PLANE_TARGET[0], rect.y + PLANE_TARGET[1]
     pyautogui.moveTo(sx, sy, duration=0.3)
     time.sleep(0.4)
     pyautogui.mouseDown()

@@ -129,21 +129,10 @@ def one_round(sc: kit.Screen) -> bool:
 
 
 def run(sc: kit.Screen, args: kit.Args) -> bool:
-    if sc.dry:
-        p = page(sc)
-        log(f"当前页面 {p}")
-        if p in ("actpage", "dialog"):
-            h = pick_hard(sc)
-            fl = pick_flash(sc)
-            log(f"[dry] 极难页签: " + (f"会点 {h[:2]} (score={h[2]:.3f})" if h
-                                    else "未命中(沿用当前难度)"))
-            log(f"[dry] 闪击键: " + (f"会点 {fl[:2]} (score={fl[2]:.3f})" if fl
-                                   else "未命中(需先导航到活动关卡页)"))
-        else:
-            log("[dry] 需先导航到活动关卡页(首页→闯关模式→活动关卡)")
-        log("[dry] 计划输出完毕(未点击)")
-        return True
-    return one_round(sc)
+    return actcard.run_or_dry(
+        sc, page_fn=page, pick_hard=pick_hard, pick_flash=pick_flash,
+        one_round_fn=one_round,
+    )
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 链路
   1) 限时小组赛（常显，可能不存在）：hs_group_done→跳过；hs_group→点→立即参加→关X
   2) 首页 → 无尽模式 → 世界竞赛 → 参赛💎20 → 选加成<700 机友 → 出击
-  3) 战前准备：买「炽焰冲击/烈火/灰烬」各 3（道具名锚点 + 同行绿键检测定位价格键）
+  3) 战前准备：买「炽焰冲击/烈火/灰烬」（道具名锚点定位价格键 → 批量购买弹窗定量确认）
      → 闪击→（道具不足时弹确认框）→确认→进局；
      闪击次数用尽时游戏只闪一条「世界竞赛已无闪击次数，请选择单次匹配」→ 自动改用「匹配」
   4) 局内轮询：opp_dead(锁存) / 得分≥400万(复核两次) → 拖战机到顶部收尾；超时兜底也拖（原设计）
@@ -17,6 +17,16 @@
     之前用 claim_btn 定位，这两页会一路空转到超时。
   - 时间一律走 kit.now() / kit.nap()，**本模块不许 import time**：离线自检把 kit.time 换成
     带虚拟时钟的替身，直接 import time 会绕过它 → 自检里真等（局内上限 210s 就是痛点）。
+
+2026-12-02 改版：批量购买弹窗（实机探针确认，证据 shots/probe_bbuy_*.png）
+  - 点道具「购买」不再直接扣款 → 弹「批量购买」弹窗：数量默认 10，步进只有 ±10，
+    下限 1（10 上点一次 -10 直接到 1，再点无效、按钮变灰）→ 只能买 1 或 10；
+    确认键显示总价；右上 X 可关窗。弹窗不关会盖住道具列表
+    （当日实跑烈火/灰烬「滑到底仍不可见」就是弹窗没关）。
+  - 数量策略（用户 2026-12-02 定）：炽焰冲击(钻石)不足 3 件→只买 1 个（最少钻）；
+    烈火/灰烬(金币)不足 3 件→买 10 个。
+  - 每日保底规则：每天烈火即使 >=3 件也保底买 1 个（全场最低价），
+    落盘 shots/.endless_fire.done，同日再跑跳过（口径同 free_turn）。
 
 用法
   uv run python tools/cases/endless_world.py [--times 2] [--allow-capped] [--dry] [--no-back]
@@ -63,7 +73,7 @@ import numpy as np                           # noqa: E402
 from wb import bscore                        # noqa: E402
 from wb import bot as _bot                   # noqa: E402
 from wb import digits                        # noqa: E402
-from wb import icount                        # noqa: E402
+from wb import icount  # noqa: E402,F401  自检要 patch ew.icount.held
 from wb import kit                           # noqa: E402
 from wb.cfg import SHOTS_DIR                 # noqa: E402
 from wb.kit import log                       # noqa: E402
@@ -80,24 +90,25 @@ TH_DEAD = 0.92       # 局内「对手已击败」角标
 
 # 下面这些当年都在 812x1518 实帧上量 → 先归一到基准（bot.client_to_ref），
 # 运行时由 kit.Screen 统一换算到当时的窗口。否则窗口一改小（实测见过 601）整列都读偏。
-ROWS = tuple(_bot.client_to_ref(0, y, 812, 1518)[1] for y in (432, 598, 764, 930, 1095))
-BUY_X = _bot.client_to_ref(702, 0, 812, 1518)[0]
-BUY_COL = tuple(_bot.client_to_ref(x, 0, 812, 1518)[0] for x in (615, 800))
-PLANE_FROM = _bot.client_to_ref(406, 1180, 812, 1518)   # 战机 ≈ 底边居中
-PLANE_TO = _bot.client_to_ref(406, 225, 812, 1518)      # 拖到屏幕上部
-ROW_X0, ROW_X1, ROW_HALF = 60, 740, 70                  # 选机友行条带（**基准口径**）
-BUY_ANCHORS = (                              # (锚点模板, 说明, 需求数, 阈值)
-    ('prep_it_flame', '炽焰冲击💎20', 3, 0.90),
-    ('prep_it_fire', '烈火💰200', 3, 0.90),
-    # 灰烬用「整行」模板当锚点：prep_it_ash(图标) 本身质量差——
-    # 实测已滚动帧只 0.885、未滚动帧完全不命中；prep_row_ash 已滚动 0.987 / 未滚动 0.777，
-    # 阈值 0.90 刚好把「滚到能看到」和「被底部面板压住」分开。
-    ('prep_row_ash', '灰烬💰800', 3, 0.90),
-)
+# 批量购买弹窗控件坐标（811x1519 实帧量取 → 归一基准；probe_bbuy_pop1.png）
 BATTLE_MAX = 210.0                           # 局内最长等待秒数（兜底：正常由得分≥400万/对手已击败触发收尾）
 SCORE_POLL = 10.0                            # 得分轮询间隔（逐格读数比模板匹配贵，没必要每秒读）
 TOAST_BRIGHT = 150                           # 瞬闪提示探测：相对背景的亮度增量阈值
 TOAST_ZONE = (180, 1340)                     # 只在中间区找瞬闪提示：上方计时器、下方按键都会闪
+
+PLANE_FROM = _bot.client_to_ref(406, 1180, 812, 1518)   # 战机 ≈ 底边居中
+PLANE_TO = _bot.client_to_ref(406, 225, 812, 1518)      # 拖到屏幕上部
+ROW_X0, ROW_X1, ROW_HALF = 60, 740, 70                  # 选机友行条带（**基准口径**）
+
+# 买道具整块拆到 wb/endless_buy.py（2026-12-08）：
+#   ROWS/BUY_*/BBUY_*/FIRE_DONE 常量与 scroll_list/find_buy_btn/buy_via_popup/buy_items 都在那边，
+#   这里 re-export 一份，用例内和自检里 `ew.xxx` 的老写法保持可用。
+from wb.endless_buy import (  # noqa: E402,F401  re-export：自检按 ew.xxx 取用
+    BBUY_CONFIRM, BBUY_MINUS, BBUY_X, BUY_ANCHORS, BUY_COL, BUY_QTY, BUY_X, FIRE_DONE,
+    ROWS, _fire_done_today, _mark_fire_done, _today, bbuy_open, buy_items, buy_via_popup,
+    find_buy_btn, scroll_list,
+)
+
 
 
 # ---------------------------------------------------------------- 页面导航
@@ -216,87 +227,6 @@ def pick_mate(sc: kit.Screen) -> bool:
     return sc.tap("sel_go", th=TH_KEY, wait=3.2, label="出击")
 
 
-# ---------------------------------------------------------------- 4) 买道具 + 闪击
-
-def scroll_list(sc: kit.Screen, dy: int = 300) -> None:
-    """战前准备的道具列表是 canvas 自绘：滚轮无效，只能拖拽滑动。
-
-    起点取 x=300（道具名/描述列，不是价格键列），万一被判成点按也不会买到东西。
-    拖拽走 sc.drag_base（用例里不直接 import pyautogui，否则离线自检会真动鼠标）。
-    """
-    if sc.dry:
-        kit.nap(0.4)
-        return
-    sc.drag_base(300, 820, 300, 820 - dy, steps=12, pre=0.12)
-    kit.nap(1.2)
-
-
-def find_buy_btn(sc: kit.Screen, row_y: int, tol: int = 80):
-    """价格列里的绿色价格键，取中心 y 最接近 row_y 的那个（返回**客户区** y 或 None）。
-
-    道具模板裁的是图标，垂直中心和价格键不严格对齐（见文件头注释），
-    直接拿锚点 y 去点会踩到按钮边缘甚至面板上。
-    """
-    f = sc.grab()
-    bx0, _, bw, _ = _bot.ref_rect_to_client(BUY_COL[0], 0, BUY_COL[1] - BUY_COL[0], 1,
-                                            sc.w, sc.h)
-    hsv = cv2.cvtColor(f, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, (45, 80, 80), (85, 255, 255))[:, bx0:bx0 + bw]
-    rows = mask.sum(axis=1)
-    runs, st = [], None
-    for y, v in enumerate(rows):
-        if v > 30 and st is None:
-            st = y
-        elif v <= 30 and st is not None:
-            if y - st > 25:
-                runs.append((st + y) // 2)
-            st = None
-    if not runs:
-        return None
-    best = min(runs, key=lambda c: abs(c - row_y))
-    return best if abs(best - row_y) <= tol else None
-
-
-def buy_items(sc: kit.Screen) -> int:
-    """按 BUY_ANCHORS 把道具补到 need 件（**已有 ≥need 就不买**，省 💎/💰）。
-
-    持有数读图标左上角的金色徽标（wb/icount.py，实测该徽标=持有数）。
-    找不到徽标 → 当作 0 件照买（旧行为）；徽标认不出 → 保守不买并存图留证。
-    返回成功处理的道具种数。
-    """
-    ok = 0
-    for anchor, label, want, thr in BUY_ANCHORS:
-        c = None
-        for _ in range(4):
-            c = sc.find(anchor, thr)
-            if c:
-                break
-            log(f"  未见 {label} → 拖拽列表上滑（滚轮对该列表无效）")
-            scroll_list(sc, 300)
-        if not c:
-            log(f"✗ 定位不到 {label}（滑到底仍不可见）")
-            continue
-        n, conf, found = icount.held(sc.grab(), c[1])
-        if found and n is None:                 # 徽标在但认不出 → 保守不买（图已存 shots/_icount_unknown_*）
-            log(f"  ⚠ {label} 徽标认不出（conf={conf:.2f}）→ 保守不买")
-            ok += 1
-            continue
-        buy_n = icount.need(n, want)             # 唯一一处「≥want 不买」策略（icount 自检覆盖）
-        if buy_n == 0:
-            log(f"  ✔ {label} 已有 {n} 件（≥{want}）→ 不买，省钱")
-            ok += 1
-            continue
-        log(f"  买 {label} ×{buy_n}（持有 {n if n is not None else '无徽标→按0'}，锚点 y={c[1]}）")
-        for k in range(buy_n):
-            by = find_buy_btn(sc, c[1]) or c[1]
-            # 价格键 x 是基准常量，y 来自帧内检测（已是客户区行）→ 只换算 x
-            sc.click_at(_bot.ref_to_client(BUY_X, 0, sc.w, sc.h)[0], by,
-                        f"{label} 第{k + 1}次 (价格键 y={by})")
-            kit.nap(1.3)
-        ok += 1
-    return ok
-
-
 # ---------------------------------------------------------------- 瞬闪提示（瞬时浮层）探测
 # 实测：闪击被拒时会闪一条「世界竞赛已无闪击次数，请选择单次匹配」，只亮 ~0.5s，
 # 而且 **PrintWindow 抓不到它**（21ms/帧连拍 3s，帧间最大变化仅 50px）——
@@ -372,10 +302,11 @@ def _left_prep(sc: kit.Screen) -> bool:
                 or sc.find('fdlg_go', TH_KEY))        # 闪击面板·大「闪击」按钮
 
 
-def do_flash(sc: kit.Screen) -> str:
+def do_flash(sc: kit.Screen, allow_capped: bool = False) -> str:
     """点「闪击」进局。
 
     返回 'ok'（已进局）/ 'rejected'（游戏侧无闪击次数，抓到瞬闪提示）
+        / 'capped'（收益衰减提示框：本次只能拿 N 挑战币 → 默认点「取消」省钱）
         / 'no_btn'（没有闪击按钮）/ 'no_effect'（点了没反应）。
 
     ⚠ 2026-10-09 实跑暴露的真 bug（用例自带，非迁移引入）:
@@ -396,7 +327,19 @@ def do_flash(sc: kit.Screen) -> str:
     # 状态机（每步后复查是否已进局）:
     #   战前准备页 → 点「闪击」；闪击面板 → 点大「闪击」；道具不足弹框 → 点绿「确认」
     for _ in range(6):
-        if sc.find('fdlg_cnt_title', TH_KEY):
+        # ⭐ 2026-12-08: 闪击前弹出的「今日已获得 X/600，本次挑战只能获得 N 挑战币，
+        #   是否继续挑战?」收益衰减框（shots/_endless_fdlg.png 就是这个框，不是闪击面板）。
+        #   旧状态机不认识它 → 之后一直点被遮住的闪击面板 → no_effect → code=1，
+        #   且框留在屏上把后续 act/rw/cr 全压暗（2026-12-08 晨跑四连挂）。
+        if kit.lowcap_popup_open(sc):
+            if allow_capped:
+                log('  出现「本次挑战只能获得 N 挑战币」提示 → 按 --allow-capped 点「继续」')
+                kit.dismiss_lowcap_popup(sc, allow=True)
+            else:
+                log('  出现「本次挑战只能获得 N 挑战币」提示 → 点「取消」省钱（当日收益已衰减）')
+                kit.dismiss_lowcap_popup(sc, allow=False)
+                return 'capped'
+        elif sc.find('fdlg_cnt_title', TH_KEY):
             log('  出现「部分战斗道具数量不足」确认框 → 点「确认」继续闪击')
             sc.tap('fdlg_cnt_ok', th=TH_KEY, wait=2.2, label='确认继续闪击')
         elif sc.find('prep_flash', TH_KEY):
@@ -569,7 +512,7 @@ def settle(sc: kit.Screen, timeout: float | None = None) -> tuple[bool, bool | N
 # ---------------------------------------------------------------- 单轮 / 入口
 
 DRY_PLAN = ('无尽模式 → 世界竞赛 → 参赛💎20 → 选加成<700 的机友 → 出击 → 战前准备按需买'
-            '炽焰冲击/烈火/灰烬（读图标徽标持有数：≥3 不买，不足补到 3，名字锚点定位同行价格键）'
+            '炽焰冲击/烈火/灰烬（读图标徽标：不足时批量弹窗买 1 或 10；烈火每日保底 1 个）'
             '→ 闪击(次数用尽则改「匹配」)'
             '→ 进局 → 得分≥400万(复核两次)或超时 → 拖战机到顶部（未达不拖；超时兜底才拖）'
             '→ 结算页「继续」→ 战绩页「返回」→ 回世界竞赛页')
@@ -591,13 +534,14 @@ def plan_dry(sc: kit.Screen) -> None:
     log('[dry] 局内判据/收尾分支可零消耗验证: tools/selftest/endless_world_selftest.py')
 
 
-def one_round(sc: kit.Screen, idx: int, rounds: int, allow_capped: bool) -> bool:
+def one_round(sc: kit.Screen, idx: int, rounds: int, allow_capped: bool) -> bool | str:
+    """True=本轮完成 / False=失败 / 'capped'=今日挑战币已满，无需再做。"""
     log(f'===== 第 {idx}/{rounds} 次无尽 =====')
     if idx == 1:
         activate_group(sc)
     st = enter_arena(sc, allow_capped)
     if st == 'capped':
-        return False
+        return 'capped'
     if not st:
         log('✗ 进入世界竞赛失败')
         return False
@@ -607,7 +551,9 @@ def one_round(sc: kit.Screen, idx: int, rounds: int, allow_capped: bool) -> bool
         return False
     sc.shot(f'r{idx}_prep')
     buy_items(sc)
-    st = do_flash(sc)
+    st = do_flash(sc, allow_capped)
+    if st == 'capped':
+        return 'capped'
     if st == 'rejected':
         log('✗ 本轮无法闪击：世界竞赛闪击次数已用完（提示「请选择单次匹配」）')
         return False
@@ -633,18 +579,26 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         plan_dry(sc)
         return True
     done = 0
+    capped = False
     for i in range(1, rounds + 1):
         # CaseTimeout（看门狗）必须往上抛：由 run_case 统一留证 + 收尾，别在这里吞掉
         try:
-            if one_round(sc, i, rounds, allow_capped):
+            r = one_round(sc, i, rounds, allow_capped)
+            if r == 'capped':
+                # 今日挑战币已满 = 当日额度用完，再打白打 → 正常收尾（不算失败）
+                capped = True
+                log('今日挑战币已满 → 提前结束当日无尽（非失败）')
+                break
+            if r:
                 done += 1
         except kit.CaseTimeout:
             raise
         except Exception as e:                                   # noqa: BLE001
             log(f'第 {i} 次异常: {type(e).__name__} {e}')
             sc.shot(f'r{i}_err')
-    log(f'完成 {done}/{rounds}')
-    return done == rounds
+    log(f'完成 {done}/{rounds}' + ('（挑战币已满，提前收尾）' if capped else ''))
+    # capped 是「今天没得打了」的正常降级，不算未达成；否则仍要求每轮都完成
+    return done == rounds or capped
 
 
 if __name__ == '__main__':

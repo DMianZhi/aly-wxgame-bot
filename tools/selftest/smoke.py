@@ -159,10 +159,37 @@ def check_doc_counts(errors: list[str]) -> None:
         errors.append(f"doc-count: {e}")
 
 
+
+def check_lint(errors: list[str]) -> None:
+    """静态检查基线（pyproject [tool.ruff]）—— 规则在 pyproject 里，这里只跑一遍。
+
+    2026-12-08 整理时固化：只收「会真出错」的规则（F/未使用/B023/RUF012/PLE），
+    刻意不启用 S110(except-pass)、BLE001(宽捕获) —— 界面探针大量依赖这种写法。
+    找不到 ruff（既无 PATH 上的 ruff，也没有 uvx）时 SKIP，不阻塞冒烟。
+    """
+    import shutil
+    import subprocess
+
+    cmd = None
+    if shutil.which("ruff"):
+        cmd = ["ruff", "check", ".", "--quiet"]
+    elif shutil.which("uvx"):
+        cmd = ["uvx", "ruff", "check", ".", "--quiet"]
+    if cmd is None:
+        print("[skip] 静态检查：本机无 ruff / uvx")
+        return
+    try:
+        r = subprocess.run(cmd, cwd=str(Path(__file__).resolve().parents[2]), capture_output=True, text=True,
+                           encoding="utf-8", timeout=180)
+        assert r.returncode == 0, (r.stdout or r.stderr).strip()[-800:]
+        print("[ok] 静态检查：ruff 基线 0 问题")
+    except Exception as e:
+        errors.append(f"lint: {e}")
+
 def main() -> int:
     errors: list[str] = []
     for fn in (check_config, check_match, check_window, check_fast_miss, check_click, check_registry,
-               check_doc_counts, check_import_all):
+               check_doc_counts, check_import_all, check_lint):
         fn(errors)
     if errors:
         print("FAIL:", *errors, sep="\n  - ")

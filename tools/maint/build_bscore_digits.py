@@ -57,7 +57,7 @@ def main() -> None:
             print(f"  [!] {rel} 切出 {len(gs)} 格 ≠ 真值 {len(tstr)} 位 → 跳过")
             continue
         got = []
-        for g, ch in zip(gs, tstr):
+        for g, ch in zip(gs, tstr, strict=False):
             acc.setdefault(ch, []).append(_norm(g))
             got.append(ch)
         print(f"  {rel} 真值{truth} 切{len(gs)}格 → {''.join(got)}")

@@ -9,7 +9,38 @@ dependencies = [
     "pyautogui>=0.9.54",
     "pillow>=12.3.0",
     "rich>=15.0.0",
+    "pywinauto>=0.6.9",
 ]
 
 [tool.uv]
 package = false
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+# ---- 静态检查基线（2026-12-08 整理）----
+# 原则：只收「会真出错」的规则。本项目大量界面探针刻意写 try/except/pass、
+# 宽捕获 Exception（取不到就算了），所以**不启用** S110 / BLE001 / PLW 系列，
+# 免得几百条噪声把真问题埋掉（此前全量跑出 804 条，绝大多数是这类策略差异）。
+[tool.ruff]
+line-length = 110
+exclude = [".venv", "shots", "logs", "fixtures", ".scratch", "docs"]
+
+[tool.ruff.lint]
+select = [
+    "E4", "E7", "E9",   # 语法/缩进类硬错误
+    "F",                # 未使用导入/未定义名/重复定义等 pyflakes 全部规则
+    "B006", "B008", "B023", "B905",   # 可变默认参数/调用作默认值/闭包捕获循环变量/zip strict
+    "RUF012",           # 可变类属性（应加 ClassVar）
+    "PLE",              # pylint 的 error 级
+]
+ignore = [
+    "E402",             # 用例脚本 sys.path.insert 之后才 import，本身就是这个形状
+    "E702",             # 成对赋值写一行（x0=min(...); x1=max(...)）是本项目刻意的紧凑写法
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 门面/拆分子模块用 star import 做 re-export，是刻意设计（见 wb/kit.py 注释）
+"wb/kit.py" = ["F403", "F405"]
+"wb/_kit_*.py" = ["F403", "F405"]

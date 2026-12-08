@@ -32,7 +32,7 @@ def harvest() -> dict[str, list[np.ndarray]]:
         if band is None:
             print(f"  [warn] 缺夹具 {p}，跳过")
             continue
-        for xc, num in zip(ICON_XS, truth):
+        for xc, num in zip(ICON_XS, truth, strict=False):
             x0, x1 = max(0, xc - 50), min(band.shape[1], xc + 50)
             mask = _gold_mask(band[:, x0:x1])
             boxes = _glyph_boxes(mask)
@@ -40,7 +40,7 @@ def harvest() -> dict[str, list[np.ndarray]]:
             if len(boxes) != len(digits):
                 print(f"  [warn] {name} xc={xc} 真值 {num} 切出 {len(boxes)} 个字形，跳过")
                 continue
-            for (x, y, w, h), ch in zip(boxes, digits):
+            for (x, y, w, h), ch in zip(boxes, digits, strict=False):
                 buckets[ch].append(_norm(mask[y:y + h, x:x + w]))
     return buckets
 

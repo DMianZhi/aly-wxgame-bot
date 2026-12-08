@@ -59,7 +59,7 @@ def main() -> None:
         if len(gs) != len(tv):
             print(f"  行{i+1} y={yc} 切出 {len(gs)} 个字(真值 {len(tv)} 位) → 跳过")
             continue
-        for (x, y, w, h), ch in zip(gs, tv):
+        for (x, y, w, h), ch in zip(gs, tv, strict=False):
             if ch not in got:
                 got[ch] = _norm(gray[y:y + h, x:x + w])
                 print(f"  行{i+1} y={yc} 取到数字 {ch} 于 ({x},{y}) {w}×{h}")

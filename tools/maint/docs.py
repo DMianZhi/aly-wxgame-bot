@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from wb import registry as R  # noqa: E402
 
 README = ROOT / "README.md"
-BANNER = f"<!-- 以下清单由 tools/maint/docs.py 自动生成，请勿手改；改清单请改 wb/registry.py -->"
+BANNER = "<!-- 以下清单由 tools/maint/docs.py 自动生成，请勿手改；改清单请改 wb/registry.py -->"
 
 
 def _block(body: str, note: str = BANNER) -> str:
