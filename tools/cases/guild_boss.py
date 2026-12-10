@@ -69,6 +69,7 @@ START_WAIT = 20.0        # 点出击后等离开征讨页
 BACK_WAIT = 15.0         # 领奖/点确定后等回征讨页
 CLAIM_WAIT = 10.0        # 点钻石 icon 后等「恭喜获得」弹层
 CLICK_TRIES = 3          # 确定键丢点击重试(重试前先查是否还在结算页)
+BUTTON_WAIT = 20.0       # 结算页「确定结算」键**延迟淡入**(实测标题一出、按钮还要 ~15s 才齐)
 TH_NOCNT = 0.86          # 「战队BOSS挑战次数不足」弹窗标题(2026-12-04 新增)
 NOCNT_OK_DY = 157        # 该弹窗「确认」键相对标题中心的纵向偏移(825x1507 实帧: 748→905)
 
@@ -313,19 +314,37 @@ def fight(sc: kit.Screen) -> bool:
 
 
 def finish_result(sc: kit.Screen) -> bool:
-    """结算页「挑战完成」→ 点「确定结算」→ 等回征讨页(丢点击则重试，重试前先查还在不在本页)。"""
-    for _ in range(CLICK_TRIES):
-        ok = _find(sc, "gb_ok")
-        if ok is None:
-            break
-        sc.click(ok, "确定结算(挑战完成)")
-        kit.nap(1.7)
+    """结算页「挑战完成」→ 点「确定结算」→ 等回征讨页。
+
+    ⚠ 2026-12-09 修（当天 10:08 卡死后 cs/star/endless/act/rw/cr 六连挂的根因）:
+      结算页是**先出标题、按钮再淡入**（实测 ~15s 才齐，与 void_raid 一致）。
+      旧版 `if ok is None: break` —— 刚结束战斗按钮还没淡入，一次都不点就退出，
+      白等 BACK_WAIT 后判失败，游戏留在结算页（该页无返回键）→ 后面用例全连坐。
+      现改为在「按钮淡入 + 回页」整个时间窗内反复探/点，点了没反应也重试。
+    """
     t0 = kit.time.time()
-    while kit.time.time() - t0 < BACK_WAIT:
+    deadline = t0 + BUTTON_WAIT + BACK_WAIT
+    clicked = 0
+    while kit.time.time() < deadline:
         if _find(sc, "gb_go") is not None:
+            if clicked:
+                log("已回征讨页")
             return True
-        kit.nap(1.0)
-    log("点确定结算后没回到征讨页(留证)")
+        ok = _find(sc, "gb_ok")
+        if ok is None:                  # 按钮还没淡入 / 已经离开本页 → 再探一拍
+            kit.nap(0.8)
+            continue
+        if clicked >= CLICK_TRIES:      # 点过足够次数仍在本页 → 只等，不盲点
+            kit.nap(1.0)
+            continue
+        sc.click(ok, "确定结算(挑战完成)")
+        clicked += 1
+        kit.nap(1.7)
+    log(f"点确定结算 {clicked} 次后没回到征讨页(留证)")
+    try:                                # 交给 kit 的结算页自愈兜底(与 goto_home 同一套判据)
+        kit.close_result_page(sc)
+    except Exception as e:
+        log(f"[warn] kit 结算页自愈失败: {type(e).__name__}: {e}")
     sc.shot("noback_after_result")
     return False
 

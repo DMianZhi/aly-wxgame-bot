@@ -7,7 +7,7 @@
 分组（tools/ 下的四个子目录）
     daily     29 个每日用例   tools/cases/     —— 一个用例一个文件，失败不互相影响
     crop      25 个裁剪工具   tools/crop/      —— 改坐标/加模板后重跑即可整页重裁
-    selftest  31 个测试       tools/selftest/  —— 30 份离线回放自检 + 冒烟
+    selftest  32 个测试       tools/selftest/  —— 31 份离线回放自检 + 冒烟
     maint     16 个维护工具   tools/maint/     —— 运行期辅助/体检/文档生成
 
 字段
@@ -506,6 +506,11 @@ SELFTESTS = [
             " + **材料不足弹窗(2026-10-31, 只吃 1 张 843x1507 真帧, 与整轮帧组解耦 → 缺帧时也能跑)**: "
             "弹窗帧判 True/抹掉后判 False、关闭路径只点「选择经验」+X(**绝不点绿「快速扫荡」**)、"
             "skip_if_exp_low 返回 REFINE_SKIP"),
+    _e("result_page_selftest", "结算页自愈离线自检", SELFTEST, kit=True,
+       note="3 用例(2 张真帧 + 1 合成)：①goto_home 停在「挑战完成」结算页 → 点「确定结算」离开(旧版空转 5 轮停手, 把后续用例全连坐) "
+            "②按钮未淡入(合成帧)时 goto_home 只等不盲点，淡入后仍能离开 "
+            "③guild_boss.finish_result 按钮延迟淡入(2s)仍能在时间窗内点到并回征讨页；"
+            "全程断言**绝不点「放弃本局」**（cr_exit_team 在 gb 帧上仅 0.709，不会串台）"),
     _e("guild_boss_selftest", "战队 BOSS 征讨离线自检", SELFTEST, kit=True,
        note="13 用例(8 张真帧 + 1 合成)：判层专场(**局内帧必须判 UNKNOWN**、弹层不冒充征讨页)"
             " + 50M 槽三态**全真帧**(未达 红点0/绿勾0 · 可领 红点65 · 已领 绿勾486)"

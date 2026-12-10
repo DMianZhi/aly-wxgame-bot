@@ -23,7 +23,7 @@ from ._kit_core import *  # noqa: F401,F403  TH/log/nap/now/Result/CaseTimeout �
 # run_case 要起屏、收尾回首页、清遗留弹窗：这里显式取用（home 已回头 import ads，无循环）
 from ._kit_screen import Screen, open_screen  # noqa: E402
 from ._kit_home import (  # noqa: E402
-    _sig_changed, _sig_of, dismiss_lowcap_popup, goto_home, is_home,
+    _sig_changed, _sig_of, dismiss_group_popup, dismiss_lowcap_popup, goto_home, is_home,
 )
 # ---------------------------------------------------------------- 起跑护栏
 

@@ -249,6 +249,42 @@ def claim_group_rank(sc: Screen, *, th: float = TH_STRICT) -> bool:
     return True
 
 
+def close_result_page(sc: Screen, *, th: float = 0.86) -> bool:
+    """「挑战完成」结算页 → 点确定键离开；返回**该页是否在场**（是否处理过）。
+
+    ⚠ 2026-12-09 新增（当天 10:10~10:38 五连挂的根因）:
+      战队 BOSS 征讨打完停在结算页（挑战完成 / 确定结算 / 放弃本局），该页
+      **没有任何返回键** → 旧 goto_home 空转 5 轮后「找不到返回键，停手」，
+      游戏被留在这页 → 紧随的 cs/star/endless/act/rw/cr 全部 code=1。
+      用例自己收尾失手（点空/按钮淡入未齐）就会把整批连坐，所以收尾层必须有兜底。
+
+    分流（按**页标**，不按按钮）:
+      gb_done（战队 BOSS）→ gb_ok「确定结算」
+      cr_done（虚空讨伐）  → cr_exit_team「退出队伍」→（下一拍由 cr_ok 收尾）
+      只有「继续」键的闪击结算页 → boss_result_next
+    阈值 0.86 能分清两套皮（gb 帧上 cr_done 0.72 / cr 帧上 gb_done 0.43，实测）。
+    绝不点「放弃本局」：cr_exit_team 在 gb 帧上只 0.709 < 0.86，串不到那个键。
+    """
+    st = sc.look("gb_done", "cr_done", "gb_ok", "cr_exit_team", "cr_ok",
+                 "boss_result_next", th=th)
+    gb = st.get("gb_done")
+    cr = st.get("cr_done")
+    if gb is None and cr is None:
+        return False
+    if sc.dry:
+        log("[dry] 会点 结算页确定键 离开结算页")
+        return True
+    order = ("gb_ok",) if gb is not None else ("cr_exit_team", "cr_ok")
+    if gb is None:
+        order = order + ("boss_result_next",)
+    for nm in order:
+        if st.get(nm) is not None:
+            sc.click(st[nm], f"结算页确定键({nm}，离开结算页)")
+            return True
+    # 标题已出、按钮还在淡入（实测结算页按钮比标题晚 ~15s 才齐）→ 不算处理完，等下一拍
+    log("结算页在场但确定键还没淡入 → 下一拍再看")
+    return True
+
 def _popup_x(sc: Screen):
     """找「没有返回键的模态框」右上角 X（见 POPUP_X 注释）；没有就返回 None。"""
     st = sc.look(*POPUP_X)
@@ -299,6 +335,10 @@ def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
             stuck = False
             continue
         if claim_group_rank(sc):   # 「无尽限时小组赛」结算页 → 点「领取奖励」(该页无任何返回键)
+            stuck = False
+            _c.time.sleep(wait)
+            continue
+        if close_result_page(sc):  # 「挑战完成」结算页 → 点确定键(该页无任何返回键，卡住就连坐后续用例)
             stuck = False
             _c.time.sleep(wait)
             continue
