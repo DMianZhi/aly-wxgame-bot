@@ -87,13 +87,15 @@ class _ScaleProbe:
         self.true_s = true_s
         self.frame_w = frame_w
         self.calls: list[tuple[int, int]] = []      # 每次探测的 (cw, ch)
+        self.full_color: list[bool] = []            # 探测轮是否允许整图彩色兜底
 
-    def __call__(self, canvas, tpl, threshold=None, pre=None):   # noqa: ARG002
+    def __call__(self, canvas, tpl, threshold=None, pre=None, full_color=True):   # noqa: ARG002
         # ⚠ 2026-12-10: 生产侧的「一次候选匹配」已收口到 bot._match_score（灰度优先 +
         #   彩色复核），不再直接调 match_template_score —— 替身要挂在新接缝上。
         #   返回三元组 (命中, 分数, 是否彩色复核)，与生产一致。
         ch, cw = canvas.shape[:2]
         self.calls.append((cw, ch))
+        self.full_color.append(full_color)
         score = _score_at(self.true_s, cw / self.frame_w)
         return (cw // 2, ch // 2, score), score, True
 

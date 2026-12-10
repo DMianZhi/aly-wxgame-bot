@@ -431,6 +431,11 @@ GRAY_SKIP_MARGIN = 0.30     # 灰度分比阈值低这么多 → 直接判缺席
 #     扫荡卡自检当场变成「模板失配 → 盲点」(2026-12-10)。取 0.30 仍能挡住真缺席
 #     （真缺席灰度只有 0.3~0.5），只是把「像不像」交由随后的**局部彩色复核**判定。
 GRAY_VERIFY_PAD = 8         # 彩色复核的局部窗口外扩像素
+GRAY_PEAKS = 8              # 灰度前 K 个峰都做彩色复核（不能只看 top1）
+#   ⚠ 为什么是 K 个峰而不是 top1: 彩色分才是判据，灰度峰只当「候选位置」。真实位置
+#     常常是灰度第 2~8 个峰（同类按钮/重复结构到处都有），只验 top1 会把它们漏掉；
+#     而逐峰复核一个才 ~2ms，比回整图彩色（140ms）便宜两个数量级。
+GRAY_PEAK_SEP = 10          # 峰间抑制半径（像素），避免 8 个峰挤在同一处
 
 _GRAY_OF: tuple | None = None       # (canvas, gray) 单槽缓存
 
@@ -463,7 +468,25 @@ def _color_hit_at(canvas: np.ndarray, tpl: np.ndarray, hit, pad: int = GRAY_VERI
     _, mx, _, loc = cv2.minMaxLoc(res)
     return (x0 + loc[0] + tw // 2, y0 + loc[1] + th // 2, float(mx)), float(mx)
 
-def _match_score(canvas: np.ndarray, tpl: np.ndarray, threshold: float | None = None, pre=None):
+def _gray_peaks(res: np.ndarray, k: int = GRAY_PEAKS, sep: int = GRAY_PEAK_SEP):
+    """灰度匹配结果里取前 k 个局部峰（互相抑制 sep 像素），交给彩色逐峰复核。"""
+    if k <= 1:
+        _, v, _, loc = cv2.minMaxLoc(res)
+        return [(loc[0], loc[1], float(v))]
+    work = res.copy()
+    out = []
+    for _ in range(k):
+        _, v, _, loc = cv2.minMaxLoc(work)
+        if v <= -0.999999:
+            break
+        out.append((loc[0], loc[1], float(v)))
+        x0, x1 = max(0, loc[0] - sep), min(work.shape[1], loc[0] + sep + 1)
+        y0, y1 = max(0, loc[1] - sep), min(work.shape[0], loc[1] + sep + 1)
+        work[y0:y1, x0:x1] = -1.0
+    return out
+
+def _match_score(canvas: np.ndarray, tpl: np.ndarray, threshold: float | None = None,
+                 pre=None, full_color: bool = True):
     """候选画布上找一次模板：**灰度优先 + 近阈值彩色复核**（见 GRAY_SKIP_MARGIN 注释）。
 
     * pre 非 None（字形二值化路径）→ 原样走预处理后的彩色/单通道匹配；
@@ -492,14 +515,26 @@ def _match_score(canvas: np.ndarray, tpl: np.ndarray, threshold: float | None = 
     hit = (gloc[0] + tw // 2, gloc[1] + th // 2, float(gmax))
     if threshold is None or gmax < threshold - GRAY_SKIP_MARGIN:
         return hit, float(gmax), False
-    chit, cs = _color_hit_at(canvas, tpl, hit)
-    if cs >= threshold - 0.02:
-        return (chit or hit), float(cs), True
+    # 逐峰彩色复核: 前 K 个灰度峰各做一次局部彩色匹配，取彩色最优的那个点。
+    #   （只验 top1 会在「真位置是第 2~8 个峰」时漏命中，如 claim_btn 在无尽结算帧上）
+    best_hit, best_cs = None, -1.0
+    for px, py, gv in _gray_peaks(res):
+        chit, cs = _color_hit_at(canvas, tpl, (px + tw // 2, py + th // 2, gv))
+        if cs > best_cs:
+            best_hit, best_cs = chit, float(cs)
+    if best_hit is None:
+        return hit, float(gmax), True
+    if best_cs >= threshold - 0.02:
+        return best_hit, best_cs, True
     # 局部彩色也明显不像（差 >0.10）→ 判缺席；只有「说不准」才回到整图彩色匹配。
     #   这一步很关键: 缺席模板的灰度分常落在 0.6~0.75（如 ad_close_v4/v7 在首页 0.61/0.72），
     #   若一律复查整图就白花 140ms —— 它们局部彩色只有 0.6x，离阈值还差一大截。
-    if cs < threshold - 0.10:
-        return (chit or hit), float(cs), True
+    if best_cs < threshold - 0.10:
+        return best_hit, best_cs, True
+    # full_color=False: 调用方是「多候选/多比例扫描」的探测轮（不是最终判定），
+    #   整图彩色（140ms）要留给首选候选 —— 次选候选只差 1~2% 尺度，峰值复核已覆盖。
+    if not full_color:
+        return best_hit, best_cs, True
     h, v = match_template_score(canvas, tpl)
     return h, v, True
 
@@ -579,7 +614,9 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
             y_off = int(roi_y[0] * canvas.shape[0] / REF_SIZE[1])
             y1 = int(roi_y[1] * canvas.shape[0] / REF_SIZE[1])
             sub = canvas[y_off:y1]
-        hit, score, verified = _match_score(sub, tpl, threshold, pre)
+        # 整图彩色兜底只给首选候选（k==0）: 5 个候选 × 140ms 是「像但不在场」模板
+        #   （claim_btn 在无尽结算帧 0.78 / 阈值 0.86）最大的浪费点，实测单模板 4.8s。
+        hit, score, verified = _match_score(sub, tpl, threshold, pre, full_color=(k == 0))
         if hit is not None:
             hit = (hit[0], hit[1] + y_off, hit[2])
         if hit is None:          # 模板比该候选还大 → 试下一个候选（尺寸不同，可能放得下）
@@ -637,7 +674,9 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
         # 真缺席的模板最高分只有 0.3~0.5，进不了灰区 → 常见路径耗时不受影响。
         #   精修门槛随阈值走（2026-12-10）: 距阈值 >0.10 的分数靠 ±3% 尺度救不回来
         #   （实测 0.82→0.94 的那类只差 0.03），白扫 6 个候选 ≈0.2s。
-        if top is None or top[2] < max(GRAY_LO, threshold - 0.10) or (w, h) == REF_SIZE:
+        #   2026-12-10 再收: 距阈值 >0.06 就不精修（实测灰区案例只差 0.03；0.78 vs 0.86
+        #   这种「像但不在场」的模板白扫 6~12 个比例，单次 0.3~1s）。
+        if top is None or top[2] < max(GRAY_LO, threshold - 0.06) or (w, h) == REF_SIZE:
             return None
         best, best_i = _refine_scale(img, tpl, threshold, (top, top_i), cands, w, h, pre)
         if best is None:
@@ -674,7 +713,7 @@ def _refine_scale(img: np.ndarray, tpl: np.ndarray, threshold: float, top, cands
         if cw < 32 or ch < 32 or (cw, ch) in cands:
             continue
         canvas = _scaled_canvas(img, cw, ch, w, h)
-        hit, score, _verified = _match_score(canvas, tpl, threshold, pre)
+        hit, score, _verified = _match_score(canvas, tpl, threshold, pre, full_color=False)
         if hit is None or score < threshold:
             continue
         sx, sy = w / cw, h / ch
