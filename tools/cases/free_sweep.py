@@ -26,7 +26,7 @@ from wb import kit  # noqa: E402
 from wb.kit import log  # noqa: E402
 
 FREE_BTN_DY = 128          # 免费按钮相对卡图标中心的纵向偏移
-FLOW_TIMEOUT = 90          # 广告全链路超时（广告 ≤35s + 点「关闭」+ 「恭喜获得」领取）
+FLOW_TIMEOUT = 60          # 广告全链路超时（2026-12-10: 90→60，广告 ≤30s + 关闭 + 领取）
 MALL_WAIT = 12.0           # 点完商城等卡片出现的上限（正常 ~1.2s）
 
 PLAN = """[dry] 计划:

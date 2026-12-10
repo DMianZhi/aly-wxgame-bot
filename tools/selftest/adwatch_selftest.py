@@ -18,10 +18,11 @@ sweep_stage）的广告判层抽成 AdWatch。抽的时候最怕的不是「抽�
     ⑥ 「暂未获得奖励」确认框 → 点「放弃」，且优先级高于「关闭」
     ⑦ 跳过卡弹窗 → 点「不使用」（保道具）
     ⑧ 领取优先: claim_first=True 时「领取」先点；False（free_treasure）时先关广告
-    ⑨ 安全闸: 「已获得奖励」在场（关闭键被盖住）→ 过 35s 也**不盲点**
+    ⑨ 结束卡「已获得奖励」挂着、关闭键认不出 → 35s + AD_END_HOLD 后盲点**一次**（2026-12-10）
     ⑩ 安全闸: 「领取」在场 + 广告层全失配 → 不盲点（盲点会点到弹窗右上角的 X）
     ⑪ 安全闸: 业务页已经在 → 不盲点
     ⑫ 早退 gone(): 见过广告层 → 静默满 grace 才收手；没见过 → 不收手（防误伤没广告的次数耗尽）
+    ⑬ 超预算 overrun(): 见过广告层 60s 仍常驻 / 从没见过 40s → 收手（2026-12-10）
 
 用法:
     uv run python tools/selftest/adwatch_selftest.py
@@ -180,13 +181,26 @@ def case_claim_order():
             f"默认={a1}{sc1.clicks} treasure={a2}{sc2.clicks}"
 
 
-def case_no_blind_when_rewarded():
-    """⑨ 安全闸: 「已获得奖励」在场、关闭键被盖住 → 35s 后也不盲点。"""
+def case_rewarded_hold_then_blind():
+    """⑨ 结束卡「已获得奖励」挂着、关闭键认不出 → 再等 AD_END_HOLD 才盲点，且只一次。
+
+    2026-12-10 改: 旧策略是「已获得奖励在场绝不盲点」，实测结束卡会挂 30~40s 不消失，
+    单轮白拖到 62~77s。新策略: 35s + 4s 缓冲后允许盲点**一次**。
+    """
     with st.fake_clock() as clk:
         sc, w = StubScreen(), kit.AdWatch()
-        clk.sleep(kit.AD_FALLBACK_AT + 5)
-        act = w.step(sc, _st(rewarded=PLAYING))
-        return (act == "idle" and not sc.clicks), f"act={act} 点击={sc.clicks}(期望空)"
+        w.step(sc, _st(rewarded=PLAYING))                   # seen_ad=True, t=0
+        clk.sleep(kit.AD_FALLBACK_AT - 1)
+        a1 = w.step(sc, _st(rewarded=PLAYING))              # 34s → 不点
+        clk.sleep(2)
+        a2 = w.step(sc, _st(rewarded=PLAYING))              # 36s < 39s → 还不点
+        clk.sleep(kit.AD_END_HOLD)
+        a3 = w.step(sc, _st(rewarded=PLAYING))              # ≥39s → 盲点 #1
+        clk.sleep(kit.AD_BLIND_GAP)
+        a4 = w.step(sc, _st(rewarded=PLAYING))              # 徽标仍在 → 不再点
+        ok = (a1 == "idle" and a2 == "idle" and a3 == "blind" and a4 == "idle"
+              and sc.clicks == [BLIND])
+        return ok, f"{a1}/{a2}/{a3}/{a4} 点击={sc.clicks}(期望 {BLIND}×1)"
 
 
 def case_no_blind_when_claim():
@@ -227,6 +241,40 @@ def case_gone_grace():
             f"{g1}/{g2}/{g3} 未见过={g4}"
 
 
+def case_overrun():
+    """⑬ 超预算早退: 广告 ≤30s —— 见过广告层 60s 仍常驻 / 从没见过 40s → 收手。"""
+    with st.fake_clock() as clk:
+        # 见过广告层、标志一直挂着 → 60s 才判卡死
+        sc, w = StubScreen(), kit.AdWatch()
+        w.step(sc, _st(close=CLOSE))
+        clk.sleep(kit.AD_HARD_OVER - 5)
+        w.step(sc, _st(close=CLOSE))
+        o1 = w.overrun()                                    # 55s → False
+        clk.sleep(6)
+        w.step(sc, _st(close=CLOSE))
+        o2 = w.overrun()                                    # 61s → True
+        # 见过广告层、但广告已关（层不在了）→ 不算卡死（正在等业务页/开箱）
+        w3 = kit.AdWatch()
+        w3.step(sc, _st(close=CLOSE))
+        clk.sleep(kit.AD_HARD_OVER + 5)
+        o3 = w3.overrun()                                   # last_layer 已过期 → False
+        # 从没见过广告层 → AD_NOAD_CEILING 收手
+        w4 = kit.AdWatch()
+        clk.sleep(kit.AD_NOAD_CEILING - 5)
+        o4 = w4.overrun()
+        clk.sleep(6)
+        o5 = w4.overrun()
+        # 从没见过、但盲点 3 次已耗尽 → 不必等到 60s（≈ 35 + 3×4.5 = 48.5s）
+        w5, sc5 = kit.AdWatch(), StubScreen()
+        clk.sleep(kit.AD_FALLBACK_AT + 0.1)
+        for _ in range(kit.AD_BLIND_TRIES):
+            w5.step(sc5, _st())
+            clk.sleep(kit.AD_BLIND_GAP + 1.6)
+        o6 = w5.overrun()
+        ok = (o1 is False and o2 is True and o3 is False and o4 is False and o5 is True
+              and w5.blind_exhausted and o6 is True)
+        return ok, f"见过{o1}/{o2} 层已消失{o3} 没见过{o4}/{o5} 盲点耗尽{o6}"
+
 SCENES = [
     ("到账 → 立刻关闭", case_close_on_rewarded),
     ("弱到账(0.885) → 仍立刻关", case_weak_rewarded),
@@ -236,7 +284,8 @@ SCENES = [
     ("确认框优先 → 放弃", case_giveup_first),
     ("跳过卡 → 不使用", case_skip_card),
     ("领取/关闭先后(claim_first)", case_claim_order),
-    ("安全闸: 已获得奖励在 → 不盲点", case_no_blind_when_rewarded),
+    ("结束卡徽标挂着 → 39s 后盲点×1", case_rewarded_hold_then_blind),
+    ("超预算早退 overrun()", case_overrun),
     ("安全闸: 领取在 → 不盲点", case_no_blind_when_claim),
     ("安全闸: 业务页在 → 不盲点", case_no_blind_on_page),
     ("早退 gone(): grace 与「没见过」", case_gone_grace),

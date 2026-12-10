@@ -33,7 +33,7 @@ TH = 0.85               # 通用阈值
 TH_ICON = 0.88          # 免费 icon(多命中): 0.88 时正好 2 个命中、无幻影
 TH_REWARDED = 0.93      # 广告「已获得奖励」的**确认**阈值: 低于此不当作播完，
                         #   但要等 AdWatch 的 35s 到点再凭「关闭」关（不空等）
-FLOW_TIMEOUT = 150      # 单个宝箱(广告+开箱+领取)总超时
+FLOW_TIMEOUT = 90       # 单个宝箱(广告+开箱+领取)总超时（2026-12-10: 150→90，广告 ≤30s）
 # 金色宝箱检测区(2026-10-11 在 818x1507 实帧量得): 宝箱出现在卡带下方 y1007-1208。
 # 判据见 find_chest(数量区间 + bbox 宽度双条件, 防正常卡插画/兑换页金色钮误报)。
 CHEST_Y0, CHEST_Y1 = 950, 1300
@@ -173,6 +173,10 @@ def one_chest(sc: kit.Screen, hit, label: str) -> bool:
         if act != "idle":                           # skip/close/close_force/blind 已动手
             kit.nap(0.8 if act == "skip" else 1.1)
             continue
+        if w.overrun():                             # 2026-12-10: 广告 ≤30s，过预算即卡死
+            log(f"{label} 广告流程超预算（t={w.elapsed:.0f}s）→ 提前收手")
+            sc.shot(f"overrun_{label}")
+            return False
         # 广告已关、寻宝页回来了 → 改版流程: 卡上出现**金色宝箱**, 点它开箱
         if w.seen_ad and page:
             chest = chest or find_chest(sc)

@@ -30,6 +30,19 @@ CLAIM = "claim_btn"
 #   * 连「关闭」模板都认不出来（又换皮）→ 按固定位盲点（见 AD_CLOSE_FIXED），
 #     绝不把「再等等」变成「白等到 timeout」。
 AD_FALLBACK_AT = 35.0
+# ⭐ 2026-12-10 广告预算收紧（用户: 最长广告 30s、不超过 35s，但超时逻辑却很久）:
+#   实测(sweep_20261010..) 广告 30s 播完后，结束卡上的「已获得奖励」会一直挂着 30~40s，
+#   旧逻辑要等它自己消失才敢兜底 → 单轮白拖到 62~77s；真出事时还要等到 90~150s 的 timeout。
+#   * AD_MAX_AD        用户口径的广告上限（30s），仅用于日志/注释对齐
+#   * AD_END_HOLD      「已获得奖励」挂着时，到 35s 再给结束卡 4s 自然消失的机会 → 之后允许盲点
+#   * AD_HARD_OVER     见过广告层 60s 还收不掉 = 真卡死，提前收手（不再白等到 timeout）
+#   * AD_NOAD_CEILING  压根没见到广告层（点击被吞/黑屏）→ 40s 收手
+#   * AD_LAYER_FRESH   「广告层还在场」的判据（一拍 look 实测 7~8s，留 10s）
+AD_MAX_AD = 30.0
+AD_END_HOLD = 4.0
+AD_HARD_OVER = 60.0
+AD_NOAD_CEILING = 40.0
+AD_LAYER_FRESH = 10.0
 AD_CLOSE_FIXED = (60, 131)   # 距**右边缘** 60px、距**顶部** 131px（见 ad_close_pos）
 AD_BLIND_TRIES = 3           # 固定位盲点最多几次（点击可能被游戏/浮层丢掉）
 AD_BLIND_GAP = 3.0           # 两次盲点之间的最小间隔(秒)
@@ -94,6 +107,8 @@ class AdWatch:
            换一个落点再点（固定位 → 模板命中中心），最多 AD_RETRY_TRIES 次。
            （2026-11-05 奔奔王国皮肤: 单字变体 _v4 的落点偏右 16~34px，连点 8 次全空；
             业务页已回或广告层已消失时**不**重试，防把业务弹窗再点一遍。）
+        8. 超预算早退（overrun(), 2026-12-10）: 见过广告层且它仍常驻到 60s → 判卡死；
+           从没见到广告层 → 40s 收手。调用方据此提前结束，不再白等到 90~150s 的 timeout。
 
     claim_first: free_treasure 是 claim_first=False（「恭喜获得」与「关闭」同时在场时先关广告，
       那是它 2026-10-11 实跑验证过的顺序）；其余链路用默认 True。
@@ -120,6 +135,9 @@ class AdWatch:
         self.close_at: float | None = None          # 上次点「关闭」的时刻（换点重试用）
         self.close_point: tuple[int, int] | None = None   # 上次点「关闭」的落点
         self.close_retry = AD_RETRY_TRIES           # 换点重试余额
+        # 「已获得奖励」在场时允许的盲点次数（2026-12-10）: 结束卡挂着该徽标、
+        #   「关闭」又认不出的皮肤要有一个出口，否则只能等它自己消失（实测 30~40s）。
+        self.rewarded_blind_left = 1
 
     # ---- 给调用方用的探针 ----------------------------------------
     def flags(self) -> tuple[str, ...]:
@@ -133,6 +151,29 @@ class AdWatch:
     @property
     def blind_exhausted(self) -> bool:
         return self.blind_left <= 0
+
+    def overrun(self) -> bool:
+        """超出广告预算 → 调用方应立即收手，别白等到 timeout（2026-12-10）。
+
+        广告最长 30s（硬上限 35s），收尾预算按「35s 兜底 + 4s 结束卡缓冲 + 盲点重试」算:
+          * 从没见过广告层、也没开始盲点 → 40s 收手（点击被吞/黑屏）；
+          * 见过广告层但最近一拍已不在场 → 不算卡死（交给 gone() 等业务页），
+            避免把「广告已关、正在等业务页/开箱」误判；
+          * 盲点额度用完仍一个标志都认不出 → ≈48.5s 收手；
+          * 其余（见过广告层且仍常驻）→ 60s 判卡死。
+        """
+        # ① 从没见过广告层、也还没开始盲点 → 只看「无广告」预算（点击被吞/黑屏）
+        if not self.seen_ad and self.blind_left >= AD_BLIND_TRIES:
+            return self.elapsed >= AD_NOAD_CEILING
+        # ② 见过广告层、但最近一拍已不在场 → 广告其实关掉了，交给 gone() 等业务页
+        if self.seen_ad and now() - self.last_layer >= AD_LAYER_FRESH:
+            return False
+        # ③ 盲点额度用完（3 次 × 间隔已耗尽）仍一个标志都认不出 → 不必等到 60s
+        if (self.allow_blind and self.blind_left <= 0
+                and self.elapsed >= AD_FALLBACK_AT + AD_BLIND_TRIES * (AD_BLIND_GAP + 1.5)):
+            return True
+        # ④ 见过广告层（或已在盲点，说明确实还在广告层上）且仍常驻到 60s → 卡死
+        return self.elapsed >= AD_HARD_OVER
 
     # ---- 点击「关闭」（带落点留档，供换点重试用） ------------------
     def _click_close(self, sc: Screen, hit, what: str, *, retry: bool = False) -> None:
@@ -243,13 +284,23 @@ class AdWatch:
                 _c.time.sleep(1.1)
                 return "close_force"
 
-        if (r is None and x is None and c is None and not page_here
+        # ⭐ 2026-12-10 「已获得奖励」不再无条件否决盲点: 实测(sweep 12-10)结束卡上的
+        #   该徽标会一直挂着 30~40s，而「关闭」认不出 → 旧逻辑只能等徽标自己消失，
+        #   单轮白拖到 62~77s。现在: 过 35s + AD_END_HOLD 仍挂着 → 允许盲点**一次**；
+        #   点完徽标仍在就不再加点（防真的误关待领弹窗）。「领取」在场始终绝不盲点
+        #   （盲点落点就是弹窗右上角的 X，会把待领奖励刷掉）。
+        if (x is None and c is None and not page_here
                 and self.allow_blind and self.blind_left > 0 and el >= AD_FALLBACK_AT
-                and now() - self.last_action >= AD_BLIND_GAP):
+                and now() - self.last_action >= AD_BLIND_GAP
+                and (r is None or (self.rewarded_blind_left > 0
+                                    and el >= AD_FALLBACK_AT + AD_END_HOLD))):
             log(f"  广告层模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点「关闭」"
-                f"(剩 {self.blind_left} 次) @{ad_close_pos(sc.w)}")
+                f"(剩 {self.blind_left} 次) @{ad_close_pos(sc.w)}"
+                + ("（结束卡「已获得奖励」仍挂着 → 不等它自己消失）" if r is not None else ""))
             sc.click_at(*ad_close_pos(sc.w), "广告关闭(固定位兜底)")
             self.blind_left -= 1
+            if r is not None:
+                self.rewarded_blind_left -= 1
             self.last_action = now()
             _c.time.sleep(1.1)
             return "blind"
@@ -321,7 +372,7 @@ def close_ad_page(sc: Screen, *, settle: float = 1.0) -> bool:
     return True
 
 
-def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM,
+def ad_flow(sc: Screen, *, page: str, timeout: float = 60.0, claim: str = CLAIM,
             interval: float = 0.8, gone_grace: float = GONE_GRACE,
             blind: bool = True) -> str:
     """广告/免广告两种形态的通用状态机（8 个用例共用）。
@@ -391,13 +442,19 @@ def ad_flow(sc: Screen, *, page: str, timeout: float = 120.0, claim: str = CLAIM
         g = w.gone(page_here=page_here, grace=gone_grace)
         if g is not None:
             return g
+        # ⭐ 2026-12-10 超预算早退: 广告 ≤30s，过了 60s 还没收手 = 真卡死。
+        #   旧逻辑会一路等到 timeout(90~120s)，用户反馈「超时逻辑很久」。
+        if w.overrun():
+            log(f"广告流程超预算（t={w.elapsed:.0f}s，广告最长 {AD_MAX_AD:.0f}s）→ 提前收手")
+            sc.shot("ad_overrun")
+            return "timeout"
         _c.time.sleep(interval)
     return "timeout"
 
 
 def play_ad(sc: Screen, *, page: str, entry: str | None = None,
             pos: tuple[int, int] | None = None, label: str = "广告",
-            timeout: float = 90.0, appear: float = 15.0, ready: float = 15.0,
+            timeout: float = 60.0, appear: float = 15.0, ready: float = 15.0,
             claim: str = CLAIM) -> str:
     """「免费 X（看广告）」的**公共全链路**：点入口 → 跳卡/广告 → 关广告页 → 领奖 → 回业务页。
 

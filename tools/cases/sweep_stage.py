@@ -229,7 +229,7 @@ def select_tab4(sc: kit.Screen) -> bool:
     return ok
 
 
-def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
+def handle_ad(sc: kit.Screen, timeout: float = 60.0) -> bool:
     """等广告看完（ad_rewarded 出现）再关。遇跳过卡弹窗选「不使用」不消耗道具。
 
     广告是微信**原生浮层**（按固定像素渲染，不随游戏画布缩放），且不同广告商会换皮
@@ -273,6 +273,10 @@ def handle_ad(sc: kit.Screen, timeout: float = 100.0) -> bool:
             kit.nap(0.8)
             continue
         if sc.dry:
+            return False
+        if w.overrun():             # 2026-12-10: 广告 ≤30s，过预算即卡死，别傻等
+            log(f"广告流程超预算（t={w.elapsed:.0f}s）→ 提前收手")
+            sc.shot("ad_overrun")
             return False
         kit.nap(1.1)
     log("广告等待超时")

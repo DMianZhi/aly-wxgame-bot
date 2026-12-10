@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from wb import kit  # noqa: E402
 from wb.kit import log  # noqa: E402
 
-CLAIM_TIMEOUT = 90
+CLAIM_TIMEOUT = 60      # 2026-12-10: 90→60，广告 ≤30s
 NAV_WAIT = 3.5                           # 点完等页面出现(转场/丢点击都靠它兜住)
 COIN_WAIT = 3.0                          # 找金币的轮询窗口(页内淡入/金币在动, 单帧会低于阈值)
 COIN_POLL = 0.4

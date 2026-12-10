@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from wb import kit  # noqa: E402
 from wb.kit import log  # noqa: E402
 
-FLOW_TIMEOUT = 120      # 点免费后的总超时(广告最长 30s + 缓冲)
+FLOW_TIMEOUT = 60       # 点免费后的总超时（2026-12-10: 120→60，广告最长 30s）
 
 PLAN = """[dry] 计划:
   首页 --(shop 商城)--> 商城页 --(gift_tab 礼包页签)--> 礼包页(gift_page)

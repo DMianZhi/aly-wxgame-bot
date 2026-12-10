@@ -29,7 +29,7 @@ from wb.kit import log  # noqa: E402
 
 TH = 0.90               # 本用例整页阈值高于默认 0.86
 CLAIM_TH = 0.93         # exp_claim 需高阈值(与「免费领取」区分)
-REWARD_TIMEOUT = 120    # 点领取后等广告+恭喜的最长时间(广告 ≤35s，留余量)
+REWARD_TIMEOUT = 60     # 点领取后等广告+恭喜的最长时间（2026-12-10: 120→60，广告 ≤30s）
 PAGE = "exp_popup_close"  # 领取弹窗的框（判「业务页已回」用；只做保护，不当判据）
 # 广告层的判层策略（35s 上限 / 固定位兜底 / 确认框放弃 / 关闭重试间隔）全在 kit.AdWatch
 
@@ -77,6 +77,10 @@ def handle_reward(sc: kit.Screen, idx: int) -> bool:
             # 广告没播完就被点了关闭 → 本轮拿不到奖励，别在原地空转
             log(f"第{idx}轮 广告未播完（出现「暂未获得奖励」确认框）→ 本轮判失败")
             sc.shot(f"explore_noreward{idx}")
+            return False
+        if w.overrun():          # 2026-12-10: 广告 ≤30s，过预算即是卡死，别再傻等
+            log(f"第{idx}轮 广告流程超预算（t={w.elapsed:.0f}s）→ 提前收手")
+            sc.shot(f"explore_overrun{idx}")
             return False
         kit.nap(0.8)
 
