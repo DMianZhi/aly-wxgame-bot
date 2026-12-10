@@ -12,7 +12,8 @@
 
 为什么不用真帧: shots/ 不入库、清理过就整份 SKIP（本机 601 那批真帧已丢）。
     这里改用**替身匹配器**把几何放大成确定性的可断言信号 ——
-    换掉 bot.match_template_score（白盒: 实现改名/改结构时这里要跟着改），
+    换掉 bot._match_score（白盒: 实现改名/改结构时这里要跟着改；2026-12-10 灰度匹配
+    上线后，它才是「一次候选匹配」的唯一接缝），
     让「分数」只由「模板在该候选画布上的实际比例」决定，
     斜率取真帧实测值（比例偏 1.26% → 0.94 掉到 0.82，即 0.98-14×误差）。
     这样不依赖 cv2 版本 / 机器 / 截图，但仍完整走生产代码的
@@ -87,20 +88,23 @@ class _ScaleProbe:
         self.frame_w = frame_w
         self.calls: list[tuple[int, int]] = []      # 每次探测的 (cw, ch)
 
-    def __call__(self, canvas, tpl):
+    def __call__(self, canvas, tpl, threshold=None, pre=None):   # noqa: ARG002
+        # ⚠ 2026-12-10: 生产侧的「一次候选匹配」已收口到 bot._match_score（灰度优先 +
+        #   彩色复核），不再直接调 match_template_score —— 替身要挂在新接缝上。
+        #   返回三元组 (命中, 分数, 是否彩色复核)，与生产一致。
         ch, cw = canvas.shape[:2]
         self.calls.append((cw, ch))
         score = _score_at(self.true_s, cw / self.frame_w)
-        return (cw // 2, ch // 2, score), score
+        return (cw // 2, ch // 2, score), score, True
 
 
 def _with_probe(probe, img, tpl):
-    real = bot.match_template_score
-    bot.match_template_score = probe
+    real = bot._match_score
+    bot._match_score = probe
     try:
         return bot.match_adaptive(img, tpl, TH)
     finally:
-        bot.match_template_score = real
+        bot._match_score = real
 
 
 def _blank(size, tpl_shape=(52, 258)):

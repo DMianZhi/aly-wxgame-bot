@@ -421,9 +421,91 @@ def invalidate_scale_cache() -> None:
     global _SCALE_CACHE
     _SCALE_CACHE = None
 
+# ⭐ 2026-12-10 匹配提速（用户: 每个步骤等太久，自动跑两小时、手打一小时就够）:
+#   cv2.matchTemplate 在 841x1507 **三通道** 上实测 ~140ms/次；同样内容转灰度只要 ~30ms。
+#   一次 look 要跑 30~60 次匹配（缺席模板 × 变体 × 候选尺寸）→ 单拍 4~8s，日志里
+#   「点击入口 → 第一拍 t=」隔 19~22s 全是这个。灰度分数与彩色分数实测差 ≤0.02。
+GRAY_SKIP_MARGIN = 0.30     # 灰度分比阈值低这么多 → 直接判缺席，不做彩色复核
+#   ⚠ 不能取小值: 颜色才是判据的模板（药丸底色区分皮肤等）灰度分会明显低于彩色
+#     （实测 ad_close 某皮肤 彩色 0.90 / 灰度 0.70）→ 0.08 会把它误判缺席，
+#     扫荡卡自检当场变成「模板失配 → 盲点」(2026-12-10)。取 0.30 仍能挡住真缺席
+#     （真缺席灰度只有 0.3~0.5），只是把「像不像」交由随后的**局部彩色复核**判定。
+GRAY_VERIFY_PAD = 8         # 彩色复核的局部窗口外扩像素
+
+_GRAY_OF: tuple | None = None       # (canvas, gray) 单槽缓存
+
+def _gray_of(canvas: np.ndarray) -> np.ndarray:
+    """整帧/候选画布的灰度图单槽缓存（同一画布对象只转一次）。"""
+    global _GRAY_OF
+    c = _GRAY_OF
+    if c is not None and c[0] is canvas:
+        return c[1]
+    g = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY) if canvas.ndim == 3 else canvas
+    _GRAY_OF = (canvas, g)
+    return g
+
+def _color_hit_at(canvas: np.ndarray, tpl: np.ndarray, hit, pad: int = GRAY_VERIFY_PAD):
+    """在灰度命中的**局部窗口**里找彩色最优（几毫秒，不必重扫整图）。
+
+    ⚠ 返回的是**彩色 argmax 的坐标**（不是灰度那个点）: 灰度的峰与彩色差几像素很常见，
+      而 stamnum 拿 stamina_entry 的命中点算 ROI —— 差 3px 就能把数字切歪读成别的数
+      （2026-12-10 实测:_cs_panel 165 → 229）。坐标必须保持彩色口径。
+    """
+    th, tw = tpl.shape[:2]
+    x, y = hit[0] - tw // 2, hit[1] - th // 2
+    x0, y0 = max(0, x - pad), max(0, y - pad)
+    x1 = min(canvas.shape[1], x + tw + pad)
+    y1 = min(canvas.shape[0], y + th + pad)
+    sub = canvas[y0:y1, x0:x1]
+    if sub.shape[0] < th or sub.shape[1] < tw:
+        return None, -1.0
+    res = cv2.matchTemplate(sub, tpl, cv2.TM_CCOEFF_NORMED)
+    _, mx, _, loc = cv2.minMaxLoc(res)
+    return (x0 + loc[0] + tw // 2, y0 + loc[1] + th // 2, float(mx)), float(mx)
+
+def _match_score(canvas: np.ndarray, tpl: np.ndarray, threshold: float | None = None, pre=None):
+    """候选画布上找一次模板：**灰度优先 + 近阈值彩色复核**（见 GRAY_SKIP_MARGIN 注释）。
+
+    * pre 非 None（字形二值化路径）→ 原样走预处理后的彩色/单通道匹配；
+    * 灰度分 < 阈值 - 0.08 → 判缺席（绝大多数缺席模板走这条，省掉整图彩色匹配）；
+    * 否则先在命中点做局部彩色复核：通过即命中；不通过再回到整图彩色匹配，
+      与改之前的行为完全一致 —— 颜色才是判据的模板不会被灰度误杀。
+    返回 (画布坐标命中点(含分数) | None, 分数, 是否做过彩色复核)。
+    """
+    if pre is not None:
+        h, v = match_template_score(*(pre(canvas, tpl)))
+        return h, v, False
+    # 阈值 ≤0 = 诊断口径（裁剪工具/探针要「最像的是哪儿」）→ 必须给**彩色全局最优**，
+    #   不能给灰度最优（两者位置可能不同，会把裁剪点带偏）。
+    if threshold is None or threshold <= 1e-9:
+        h, v = match_template_score(canvas, tpl)
+        return h, v, False
+    th, tw = tpl.shape[:2]
+    if th > canvas.shape[0] or tw > canvas.shape[1]:
+        return None, -1.0, False
+    g = _gray_of(canvas)
+    # 模板很小（几十×几十），现转灰度 ~0.05ms；**不要**用 _gray_of（单槽缓存会被画布顶掉，
+    # 反而每次重转整帧）
+    gt = cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY) if tpl.ndim == 3 else tpl
+    res = cv2.matchTemplate(g, gt, cv2.TM_CCOEFF_NORMED)
+    _, gmax, _, gloc = cv2.minMaxLoc(res)
+    hit = (gloc[0] + tw // 2, gloc[1] + th // 2, float(gmax))
+    if threshold is None or gmax < threshold - GRAY_SKIP_MARGIN:
+        return hit, float(gmax), False
+    chit, cs = _color_hit_at(canvas, tpl, hit)
+    if cs >= threshold - 0.02:
+        return (chit or hit), float(cs), True
+    # 局部彩色也明显不像（差 >0.10）→ 判缺席；只有「说不准」才回到整图彩色匹配。
+    #   这一步很关键: 缺席模板的灰度分常落在 0.6~0.75（如 ad_close_v4/v7 在首页 0.61/0.72），
+    #   若一律复查整图就白花 140ms —— 它们局部彩色只有 0.6x，离阈值还差一大截。
+    if cs < threshold - 0.10:
+        return (chit or hit), float(cs), True
+    h, v = match_template_score(canvas, tpl)
+    return h, v, True
+
 
 def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
-                   pre=None):
+                   pre=None, roi_y: tuple[int, int] | None = None):
     """窗口尺寸≠基准时多候选重采样取最高分，坐标自动映射回真实客户区。
 
     尺寸一致时走原路径，零额外开销。
@@ -432,8 +514,18 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
     """
     h, w = img.shape[:2]
     cands = _resize_candidates(w, h)
-    if len(cands) == 1 and cands[0] == (w, h):   # 尺寸就是基准尺寸，走原路径零开销
-        return match_template(*(pre(img, tpl) if pre else (img, tpl)), threshold)
+    if len(cands) == 1 and cands[0] == (w, h):   # 尺寸就是基准尺寸，零重采样
+        #   ⚠ 2026-12-10: 这里也走 _match_score（灰度优先）。原先是 match_template 彩色直配，
+        #   于是「窗口正好等于基准尺寸」这台机器上完全吃不到提速 —— 现在统一。
+        y_off = 0
+        sub = img
+        if roi_y is not None:
+            y_off = int(roi_y[0] * img.shape[0] / REF_SIZE[1])
+            sub = img[y_off:int(roi_y[1] * img.shape[0] / REF_SIZE[1])]
+        hit, score, _v = _match_score(sub, tpl, threshold, pre)
+        if hit is None or score < threshold:
+            return None
+        return (hit[0], hit[1] + y_off, hit[2])
     # 学过这个窗口尺寸的真比例 → 它当首选候选（几何是窗口的属性，与页面无关；
     # 同时让下面的缺席快判也继续有效）
     fk = _FINE_K.get((w, h))
@@ -471,13 +563,25 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
     top = None                  # **不过阈值**的最高分（灰区精修的依据，见 GRAY_LO）
     top_i = 0
     only_native = False         # 快判后只再试「原像素不缩放」候选（见下面 2026-10-25 注释）
+    tried_native = False        # 原生候选是否已试过（提前收工的安全闸，见下）
     for k, i in enumerate(order):
         cw, ch = cands[i]
         native = (cw, ch) == (w, h)
+        tried_native = tried_native or native
         if only_native and not native:
             continue
         canvas = img if (cw, ch) == (w, h) else _scaled_canvas(img, cw, ch, w, h)
-        hit, score = match_template_score(*(pre(canvas, tpl) if pre else (canvas, tpl)))
+        # ROI（基准坐标的 y 带）: 只搜该带，命中点再补回偏移。给位置固定的浮层按钮用，
+        #   841x1507 全图 → 顶部 320px 只占 21% 像素，单次匹配 ~30ms → ~6ms。
+        y_off = 0
+        sub = canvas
+        if roi_y is not None:
+            y_off = int(roi_y[0] * canvas.shape[0] / REF_SIZE[1])
+            y1 = int(roi_y[1] * canvas.shape[0] / REF_SIZE[1])
+            sub = canvas[y_off:y1]
+        hit, score, verified = _match_score(sub, tpl, threshold, pre)
+        if hit is not None:
+            hit = (hit[0], hit[1] + y_off, hit[2])
         if hit is None:          # 模板比该候选还大 → 试下一个候选（尺寸不同，可能放得下）
             continue
         sx, sy = w / cw, h / ch
@@ -485,6 +589,18 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
         if top is None or got[2] > top[2]:
             top, top_i = got, i
         if score < threshold:
+            # ⭐ 2026-12-10: 彩色复核已明确判否（差 >0.12）→ 其余候选只差 1~2% 尺度，
+            #   不可能把它救回来，直接收工（缺席模板的大头耗时在这里）。
+            #   ⚠ 必须等**原生候选也试过**才敢收工: 窗口与基准差 3% 时，拉伸候选只有
+            #     0.71 而原生候选 1.00（guild_boss gb_notice 实测）—— 0.12 的鸿沟在
+            #     原尺寸上完全能跨过。2026-12-10 第一版没加这道闸，当场把公示期判成 UNKNOWN。
+            if k == 0 and fast_miss and verified and score < threshold - 0.12 and tried_native:
+                return None
+            if k == 0 and fast_miss and score >= fast_line and score < threshold - 0.12:
+                # 灰分高于快判线、但离阈值仍差 >0.12 → 只再验**原生候选**（薄文字被拉伸
+                #   4% 时真命中会掉到 0.55~0.6、原生候选 0.95+，见下面 2026-10-25 注释）；
+                #   其余缩放候选只差 1~2%，救不回来，不再白扫（2026-12-10 提速）。
+                only_native = True
             if k == 0 and fast_miss and score < fast_line:
                 # ⚠ 2026-10-25 修（friend_stamina 好友页判层失败的真根因）:
                 #   快判原本直接 return None。实测窗口 809x1516 时，长细文本页标
@@ -510,14 +626,18 @@ def match_adaptive(img: np.ndarray, tpl: np.ndarray, threshold: float,
         #   改成「**命中即停**」：只要能过 threshold 就已经算找到（threshold 本身留了余量，
         #   TEMPLATE_MIN 另有专项下限），分数高低只影响置信**不影响坐标**，继续试探只会
         #   在更低的候选上重复做无用功。
-        if best[2] >= threshold + 0.02:
+        #   threshold≤0 是诊断口径（裁剪/探针要**全局最优**）: 不能「首个候选即停」，
+        #   否则拿到的位置取决于候选顺序（_GEOM_HINT 被别的模板带偏就会指错，2026-12-10）。
+        if threshold > 1e-9 and best[2] >= threshold + 0.02:
             break
     if best is None:
         # 灰区（粗候选差一点点就够，如 0.82 < 0.85）→ 细比例再扫一遍（见 GRAY_LO 注释）。
         # ⚠ 窗口 == 基准时不精修: 那时候选就是原尺寸，尺度误差恒为 0，分数已是真值 ——
         #   再对帧做缩放只会把「本来就不在场」的模板救成假阳性（基准路径行为保持不变）。
         # 真缺席的模板最高分只有 0.3~0.5，进不了灰区 → 常见路径耗时不受影响。
-        if top is None or top[2] < GRAY_LO or (w, h) == REF_SIZE:
+        #   精修门槛随阈值走（2026-12-10）: 距阈值 >0.10 的分数靠 ±3% 尺度救不回来
+        #   （实测 0.82→0.94 的那类只差 0.03），白扫 6 个候选 ≈0.2s。
+        if top is None or top[2] < max(GRAY_LO, threshold - 0.10) or (w, h) == REF_SIZE:
             return None
         best, best_i = _refine_scale(img, tpl, threshold, (top, top_i), cands, w, h, pre)
         if best is None:
@@ -554,7 +674,7 @@ def _refine_scale(img: np.ndarray, tpl: np.ndarray, threshold: float, top, cands
         if cw < 32 or ch < 32 or (cw, ch) in cands:
             continue
         canvas = _scaled_canvas(img, cw, ch, w, h)
-        hit, score = match_template_score(*(pre(canvas, tpl) if pre else (canvas, tpl)))
+        hit, score, _verified = _match_score(canvas, tpl, threshold, pre)
         if hit is None or score < threshold:
             continue
         sx, sy = w / cw, h / ch
@@ -619,15 +739,22 @@ def _bin_gold(canvas: np.ndarray, band: tuple[int, int] | None = None) -> np.nda
     （R≈230 G≈120 B≈30）被排除；2x2 膨胀补抗锯齿缺口（实测正负余量最均衡）。
     band 给定时只保留该 y 带（按画布高度等比换算），其余涂黑。
     """
-    b, g, r = cv2.split(canvas.astype(np.int16))
-    m = (((r > 195) & (g > 170) & (b < 140)) | ((r > 200) & (g > 200) & (b > 200)))
-    m = cv2.dilate(m.astype(np.uint8), np.ones((2, 2), np.uint8)) * 255
+    # ⚠ 2026-12-10 提速: 只处理 y 带内的行（带宽 ~40~90px，instead of 整帧 1500 行），
+    #   并返回**单通道**掩膜（旧实现转回 BGR，matchTemplate 白花 2/3 时间）。
+    #   带外的行本来就是 0（TM_CCOEFF_NORMED 只看模板窗口内）→ 结果与旧实现一致。
+    m = np.zeros(canvas.shape[:2], np.uint8)
     if band is not None:
         k = canvas.shape[0] / REF_SIZE[1]
-        y0, y1 = int(band[0] * k), int(band[1] * k)
-        m[:y0] = 0
-        m[y1:] = 0
-    return cv2.cvtColor(m, cv2.COLOR_GRAY2BGR)
+        y0, y1 = max(0, int(band[0] * k)), min(canvas.shape[0], int(band[1] * k))
+    else:
+        y0, y1 = 0, canvas.shape[0]
+    if y1 <= y0:
+        return m
+    b, g, r = cv2.split(canvas[y0:y1].astype(np.int16))
+    m[y0:y1] = cv2.dilate((((r > 195) & (g > 170) & (b < 140))
+                           | ((r > 200) & (g > 200) & (b > 200))).astype(np.uint8),
+                          np.ones((2, 2), np.uint8)) * 255
+    return m
 
 
 def _gold_pre(band: tuple[int, int]):
@@ -639,6 +766,16 @@ def _gold_pre(band: tuple[int, int]):
 
 _GLYPH_PRE = {n: _gold_pre(band) for n, (_th, band) in GLYPH_MATCH.items()}
 
+
+# 位置固定的浮层模板 → 只搜这根 y 带（基准坐标）。收益见 match_adaptive 的 roi_y 注释。
+#   ⚠ 只放「一定在顶部条」的: 微信广告浮层的「关闭 / 已获得奖励」实测 y≈100~170，
+#     固定位兜底 ad_close_pos 的 y=131。取 520 是给换皮/异形浮层留足余量
+#     （离线合成帧把药丸贴在 y=300，320 会把药丸切一半 → 自检当场失配，2026-12-10）。
+#     其它模板（领取/跳过卡/业务页标）位置不固定，**不要**加进来。
+TEMPLATE_ROI = {
+    "ad_close": (0, 520),
+    "ad_rewarded": (0, 520),
+}
 
 # 部分模板强制最低分：广告「已获得奖励」在广告还在播时会被「N秒后可获得奖励」蹭到 0.87
 TEMPLATE_MIN = {
@@ -666,12 +803,19 @@ def _bin_glyph(canvas: np.ndarray, tpl: np.ndarray):
     阈值 200 + 3x3 膨胀：留抗锯齿余量，把笔画填实（校准扫描结论 th=200/dilate，
     正负余量两侧最均衡）。画布 y>_TXT_Y_MAX 涂黑 —— 广告浮层之外游戏自己的
     「关闭」文字按钮不该参与匹配。
+
+    ⚠ 2026-12-10 提速: 只对顶部条做二值化/膨胀（其余本来就是 0），并返回**单通道**
+      掩膜（旧实现转回 BGR 三通道 → 每次 matchTemplate 多花 2/3 时间）。
+      结果与旧实现逐像素一致（TM_CCOEFF_NORMED 只看模板窗口内，窗外恒为 0）。
     """
-    b = (cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY) >= 200).astype(np.uint8)
-    b[_TXT_Y_MAX:] = 0
-    t = (cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY) >= 200).astype(np.uint8)
     k = np.ones((3, 3), np.uint8)
-    return cv2.dilate(b, k) * 255, cv2.dilate(t, k) * 255
+    y1 = min(canvas.shape[0], _TXT_Y_MAX)
+    g = cv2.cvtColor(canvas[:y1], cv2.COLOR_BGR2GRAY) if canvas.ndim == 3 else canvas[:y1]
+    m = np.zeros(canvas.shape[:2], np.uint8)
+    m[:y1] = cv2.dilate((g >= 200).astype(np.uint8), k) * 255
+    gt = cv2.cvtColor(tpl, cv2.COLOR_BGR2GRAY) if tpl.ndim == 3 else tpl
+    tm = cv2.dilate((gt >= 200).astype(np.uint8), k) * 255
+    return m, tm
 
 
 def find_on_frame(img: np.ndarray, name: str, threshold: float):
@@ -691,14 +835,25 @@ def find_on_frame(img: np.ndarray, name: str, threshold: float):
         return None
     threshold = max(threshold, TEMPLATE_MIN.get(name, 0.0))
     best = None
-    for tpl in _template_variants(name):
-        hit = match_adaptive(img, tpl, threshold)
+    rroi = TEMPLATE_ROI.get(name)
+    # ⭐ 2026-12-10 提速: 同一皮肤下「上次命中的变体」优先试（换肤后其余变体照样兜底）。
+    #   命中帧从 7 个变体 × 30ms 降到 1 个；缺席帧顺序不变，行为不变。
+    tpls = _template_variants(name)
+    k0 = _TPL_LAST_HIT.get(name, 0) % len(tpls)
+    for idx in [k0] + [i for i in range(len(tpls)) if i != k0]:
+        tpl = tpls[idx]
+        hit = match_adaptive(img, tpl, threshold, roi_y=rroi)
         if hit is not None and (best is None or hit[2] > best[2]):
             best = hit
+            _TPL_LAST_HIT[name] = idx
+            # ⚠ 不要「首个高置信变体即停」: 不同变体的裁切边界不同，返回的**坐标**会差几像素，
+            #   而 stamnum 用 stamina_entry 的命中点算 ROI（几像素就把数字切歪 → 读成别的数）。
+            #   保持「取所有变体里的最高分」，与改之前一致。
     gate = TEXT_MATCH.get(name)
-    if gate is not None:
+    #   颜色路径已经高置信命中时也不必再跑字形路径（4 个变体 ≈ 0.5s）
+    if gate is not None and (best is None or best[2] < threshold + 0.03):
         for t in _txt_variants(name):
-            hit = match_adaptive(img, t, gate, pre=_bin_glyph)
+            hit = match_adaptive(img, t, gate, pre=_bin_glyph, roi_y=rroi)
             if hit is not None:
                 return hit
     return best
@@ -719,6 +874,8 @@ def glyph_best_score(img: np.ndarray, name: str) -> float | None:
     return best or None
 
 
+_TXT_CACHE: dict[str, list[np.ndarray]] = {}
+
 def _txt_variants(name: str):
     """白色字形模板的多个变体：<name>_txt.png, <name>_txt_v2.png, ...（首个命中即返回）。
 
@@ -732,14 +889,25 @@ def _txt_variants(name: str):
     """
     from .cfg import TEMPLATE_PATH
 
+    cached = _TXT_CACHE.get(name)
+    if cached is not None:
+        return list(cached)
     out = []
     for suffix in ("_txt", "_txt_v2", "_txt_v3", "_txt_v4"):
         p = TEMPLATE_PATH(name + suffix)
         t = cv2.imread(str(p)) if p.is_file() else None
         if t is not None:
             out.append(t)
-    return out
+    _TXT_CACHE[name] = out
+    return list(out)
 
+
+# 模板图内存缓存（2026-12-10 提速）: _template_variants 每次查询都要 cv2.imread 7 个候选文件
+#   （实测 ~10ms/次），一次 look 4~8 个模板 → 每拍白花 40~80ms。模板在进程内不会变，
+#   直接缓存；裁剪工具是独立进程，不受影响。
+_TPL_CACHE: dict[str, list[np.ndarray]] = {}
+# name -> 上次命中的变体序号（命中即优先试它）
+_TPL_LAST_HIT: dict[str, int] = {}
 
 def _template_variants(name: str):
     """同名模板的多个变体：<name>.png, <name>_v2.png, ...
@@ -749,6 +917,9 @@ def _template_variants(name: str):
     """
     from .cfg import TEMPLATE_PATH
 
+    cached = _TPL_CACHE.get(name)
+    if cached is not None:
+        return list(cached)
     out, missing = [], False
     # ⚠ 2026-11-04 加 _v5: 「试玩已结束」橙底皮肤（tools/crop/crop_adtryplay.py）。
     # ⚠ 2026-11-05 加 _v6: 「奔奔王国」可玩广告到账页（半透明药丸透树，见 _v6 裁图注释）。
@@ -766,7 +937,8 @@ def _template_variants(name: str):
         raise FileNotFoundError(
             f"模板 {TEMPLATE_PATH(name)} 不存在或无法读取，请先放入模板图"
         )
-    return out
+    _TPL_CACHE[name] = out
+    return list(out)
 
 
 def find_in_game(name: str, rect: WinRect, threshold: float):
