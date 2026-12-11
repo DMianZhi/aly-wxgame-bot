@@ -265,6 +265,12 @@ def claim_beacon(sc: kit.Screen) -> tuple[str, bool]:
             if not claim_gift(sc):
                 return "gift_btn", False
             wait_state(sc, (STAIR, PANEL), BACK_WAIT)
+            # ⭐ 2026-12-11: 覆盖层收了不代表装置上的奖励到账（可能点到的是上一屏遗留的
+            #   恭喜获得）→ 必须确认 ×5 装置本身消失，否则重点（领取免费，重试安全）。
+            if sc.find("ss_beacon", TH_BEACON) is not None:
+                log("  覆盖层已收但 ×5 装置仍在 → 判定没领到，重试")
+                kit.nap(1.0)
+                continue
             return "ok", True
         if sc.find("ss_beacon", TH_BEACON) is None:
             log("  装置已消失 → 视为已领取（覆盖层可能被跳过）")

@@ -65,6 +65,20 @@ def case_done_guard(rp):
     return good, f"返回={ok!r}(期望 'claimed') 点击={got}(期望空 → 已领不乱点)"
 
 
+def case_coin_late(rp):
+    """金币**晚出**（进场动画）: 前 5s 画面无金币，之后才画出来 → 必须等出来照常领。
+
+    ⭐ 2026-12-11 实跑事故回放: 01:07:34 进兑换页，3s 轮询窗口（8 拍）全 <0.86，
+      判「今日已领」返回 code=0；同一时刻的留证帧上金币 0.95 明晃晃在屏上 ——
+      当天唯一一次免费星辉白丢。旧代码在这里只会返回 'claimed' 且 0 次点击。
+    """
+    ok = fs.one_claim(sc())
+    got = rp.real_clicks
+    good = ok is True and len(got) == 2 and got[0][1] < 700 and got[1][1] > 1200
+    return good, (f"返回={ok!r}(期望 True=真领到) 点击(金币→领取)={got} "
+                  f"(旧代码: 'claimed' + 0 点击)")
+
+
 def case_dry(rp):
     ok = fs.one_claim(sc(dry=True))
     good = ok and not rp.real_clicks and not rp.shots
@@ -89,6 +103,9 @@ if __name__ == "__main__":
         ("金币→抽奖→领取→校验", [F["free"], F["claim"], F["done"]], case_claim),
         ("已领护栏（无角标→判已领且不乱点）", [F["done"]], case_done_guard),
         ("已领·10-22 实拍帧", [F["done_live"]], case_done_guard),
+        # 前 5s 停在「金币还没画出来」的已领态，5s 后翻到金币在场的帧
+        ("金币晚出(进场动画 5s) → 等到照常领", [F["done"], F["free"], F["claim"], F["done"]],
+         case_coin_late, {0: 5.0}),
         ("dry 只出计划且零副作用", [F["free"]], case_dry),
         ("并发锁互斥", [F["free"]], case_lock),
     ])

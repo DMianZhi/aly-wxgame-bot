@@ -66,6 +66,7 @@ MAX_TRIES = 3            # 今日固定打完的次数(游戏侧 3 次/天; 2026
 BAR_MIN = 400            # 50M 图标左侧进度黄线像素阈值(实测 未达 0 / 可领&已领 1116)
 GREEN_MIN = 50           # 50M 图标绿勾像素阈值(实测 已领 485 / 其余 0)
 START_WAIT = 20.0        # 点出击后等离开征讨页
+SORTIE_CLICKS = 3        # 出击被吞（点空/动画期点击）时的重点次数（真实进局后不会再点）
 BACK_WAIT = 15.0         # 领奖/点确定后等回征讨页
 CLAIM_WAIT = 10.0        # 点钻石 icon 后等「恭喜获得」弹层
 CLICK_TRIES = 3          # 确定键丢点击重试(重试前先查是否还在结算页)
@@ -367,30 +368,53 @@ def _close_nocnt(sc: kit.Screen) -> bool:
 
 def sortie(sc: kit.Screen) -> bool:
     """点「出击」→ 等真的离开征讨页(次数用尽/网络慢会停在原页) → 跑完局内。"""
-    g = _find(sc, "gb_go")
-    if g is None:
-        log("征讨页找不到「出击」键(gb_go)")
-        return False
-    sc.click(g, "出击")
-    t0 = kit.time.time()
-    while kit.time.time() - t0 < START_WAIT:
-        if _close_nocnt(sc):             # ⚠ 次数用尽时**不留在征讨页**: 游戏弹「次数不足」模态框
+    # ⚠ 2026-12-11 用户抓到「还有一次机会没出击」: 第 2 次出击日志 3 秒就走完
+    #   「已离开征讨页 → 进局内 → 本轮征讨结束」，实际那一仗根本没开打 —— 点「出击」的
+    #   瞬间正压在上一屏（50M 领取弹窗）的收场动画上，点击被吞，而 gb_go 恰好在动画中间
+    #   帧里检不到 → 旧版只看**一拍**就认定「已进局内」，白记一次出击。
+    #   现在要求「连续两拍都不在」才算进局内；中途又出现 → 认定点空，重点一次。
+    for attempt in range(1, SORTIE_CLICKS + 1):
+        g = _find(sc, "gb_go")
+        if g is None:
+            log("征讨页找不到「出击」键(gb_go)")
             return False
-        if _find(sc, "gb_go") is None:
-            break
-        kit.nap(0.8)
-    else:
-        log("点了出击但仍在征讨页 → 今日挑战次数可能已用尽(留证)")
-        sc.shot("sortie_stuck")
-        return False
-    # ⚠ 2026-12-04 实跑踩到: 次数用尽弹窗会把征讨页整页压暗 → gb_go 掉到阈值下，
-    #   「出击后 gb_go 不在」被当成「已进局内」，于是在弹窗上白跑 10s 局内循环，
-    #   最后拿被压暗的帧判 50M 三态 → 误报 pending → 3 次打满后 exit=1。
-    #   所以「确认已离开征讨页」之后还要再查一次次数不足弹窗。
-    if _close_nocnt(sc):
-        return False
-    log("已离开征讨页 → 进局内")
-    return fight(sc)
+        if attempt > 1:
+            log(f"↻ 出击重点(第 {attempt} 次) —— 上一次点击被吞")
+        sc.click(g, "出击")
+        t0 = kit.time.time()
+        gone = 0
+        while kit.time.time() - t0 < START_WAIT:
+            if _close_nocnt(sc):         # ⚠ 次数用尽时**不留在征讨页**: 游戏弹「次数不足」模态框
+                return False
+            #   fresh=True: 帧缓存 0.45s，两拍之间必须真的重截，否则「连续两拍」
+            #   可能读的是同一张图（等于又退回「一拍定生死」）。
+            if sc.look("gb_go", fresh=True)["gb_go"] is None:
+                gone += 1
+                if gone >= 2:
+                    break
+            else:
+                if gone:                 # 消失一拍又回来 = 点空（动画中间帧），不是进局内
+                    log("  征讨页又出现 → 判定点空，重来")
+                    break
+                gone = 0
+            kit.nap(0.55)
+        else:
+            log("点了出击但仍在征讨页 → 今日挑战次数可能已用尽(留证)")
+            sc.shot("sortie_stuck")
+            return False
+        if gone < 2:
+            continue
+        # ⚠ 2026-12-04 实跑踩到: 次数用尽弹窗会把征讨页整页压暗 → gb_go 掉到阈值下，
+        #   「出击后 gb_go 不在」被当成「已进局内」，于是在弹窗上白跑 10s 局内循环，
+        #   最后拿被压暗的帧判 50M 三态 → 误报 pending → 3 次打满后 exit=1。
+        #   所以「确认已离开征讨页」之后还要再查一次次数不足弹窗。
+        if _close_nocnt(sc):
+            return False
+        log("已离开征讨页 → 进局内")
+        return fight(sc)
+    log(f"出击连点 {SORTIE_CLICKS} 次都没进局内(留证)")
+    sc.shot("sortie_swallowed")
+    return False
 
 
 def run(sc: kit.Screen, args: kit.Args) -> bool:

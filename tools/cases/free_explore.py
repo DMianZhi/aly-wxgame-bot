@@ -170,6 +170,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             kit.nap(1.4)
 
     done = 0
+    exhausted = False
     for i in range(1, rounds + 1):
         st = one_round(sc, i)
         if st == "done":
@@ -177,6 +178,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             log(f"第{i}轮 完成 ({done}/{rounds})")
             kit.nap(0.8)
         elif st == "exhausted":
+            exhausted = True
             log(f"停止: 今日快速探索次数已耗尽(共完成 {done} 轮)")
             break
         else:
@@ -185,7 +187,10 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
 
     back = close_panels(sc)
     log(f"共完成 {done}/{rounds} 轮, {'已回首页' if back else '需人工确认页面'}")
-    return done > 0
+    # ⭐ 2026-12-11: 「次数已耗尽」不是失败（与免费体力/扫荡卡同一口径）——
+    #   旧版 done=0 直接返回 False，于是每天 00:26 批量跑时（此时还没到游戏刷新点）
+    #   本用例天天报失败，用户看到的就是「星际探索这个案例也失败了」。
+    return done > 0 or exhausted
 
 
 if __name__ == "__main__":

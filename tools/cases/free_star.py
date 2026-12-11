@@ -29,6 +29,7 @@ from wb.kit import log  # noqa: E402
 CLAIM_TIMEOUT = 60      # 2026-12-10: 90→60，广告 ≤30s
 NAV_WAIT = 3.5                           # 点完等页面出现(转场/丢点击都靠它兜住)
 COIN_WAIT = 3.0                          # 找金币的轮询窗口(页内淡入/金币在动, 单帧会低于阈值)
+COIN_WAIT_CLAIMED = 8.0                  # 判「今日已领」前必须再多等的窗口(见 one_claim 2026-12-11)
 COIN_POLL = 0.4
 COIN_NAMES = ("ex_coin", "ex_coin_v2")   # 本体优先(红点没了也认)
 COIN_DEC = "ex_coin_dec"                 # 插画里那颗**不带角标**的金币(装饰用, 只用来判"已领")
@@ -89,7 +90,8 @@ def goto_exchange_page(sc: kit.Screen) -> bool:
     return ok
 
 
-def find_coin(sc: kit.Screen, timeout: float = COIN_WAIT, interval: float = COIN_POLL):
+def find_coin(sc: kit.Screen, timeout: float = COIN_WAIT,
+              interval: float = COIN_POLL, best0: float = 0.0):
     """在 COIN_WAIT 秒内**多帧**找金币；返回 (hit|None, 模板名|None, 见过的最高分)。
 
     ⚠ 2026-10-22（批量跑 09:08 这次日志直读）: 判「今日已领」用了**单帧**——
@@ -99,7 +101,7 @@ def find_coin(sc: kit.Screen, timeout: float = COIN_WAIT, interval: float = COIN
       「真没有」还是「没认出来」。
     """
     end = kit.now() + timeout
-    best = 0.0
+    best = best0
     while True:
         st = sc.look(*COIN_NAMES, th=0.0, fresh=True)     # th=0 拿到真实分数(诊断用)
         for n in COIN_NAMES:                              # 本体优先
@@ -118,17 +120,26 @@ def one_claim(sc: kit.Screen) -> bool:
     """一次领取。返回 True=领到 / "claimed"=今日已领 / False=没戏。"""
     coin, which, best = find_coin(sc)
     if coin is None:
+        # ⭐ 2026-12-11 用户抓到「星辉没领到却报今日已领」: 进兑换页后插画有 ~7s 开场动画,
+        #   带红点的金币要动画走完才画出来。旧版只等 COIN_WAIT=3s(进页立刻数 8 拍)，
+        #   2026-12-11 01:07 实拍: 那 3s 里 8 拍全 <0.86, 3s 后同一画面 0.95 ——
+        #   于是判「今日已领」返回 code=0，当天唯一一次免费星辉白丢。
+        #   → 先等画面静下来，再补一轮长等；拿到金币就照常点。
+        kit.settle(sc, timeout=1.6, min_wait=0.4)
+        coin, which, best = find_coin(sc, timeout=COIN_WAIT_CLAIMED, best0=best)
+
+    if coin is None:
         on_page = sc.find("ex_shoptext") is not None
         # ⚠ 2026-10-22 09:08 实拍: 领取后**整颗带角标的金币消失**, 但插画里那颗
         #   装饰金币还在(星辉 ×1145)。旧版只报"最高分 0.436 → 今日已领/模板失效",
         #   既没留证也把"已领"当成失败(code=1)。
         dec = sc.find(COIN_DEC, th=COIN_DEC_TH)
         if on_page and dec is not None:
-            log(f"金币无红点角标(装饰金币在场 score={dec[2]:.3f})"
-                f" → 今日已领, 不点")
+            log(f"金币无红点角标(装饰金币在场 score={dec[2]:.3f}, "
+                f"金币本轮最高分={best:.3f}) → 今日已领, 不点")
             sc.shot("star_claimed")
             return "claimed"
-        log(f"等了 {COIN_WAIT:.1f}s 仍没找到红点四角金币"
+        log(f"等了 {COIN_WAIT + COIN_WAIT_CLAIMED:.1f}s 仍没找到红点四角金币"
             f"(ex_shoptext={on_page}, 本轮最高分={best:.3f}) → "
             f"{'今日已领/红点已清' if on_page else '不在兑换页?'}, 不点, 收工")
         sc.shot("star_nocoin")

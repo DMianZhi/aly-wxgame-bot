@@ -18,7 +18,8 @@
     ④ 开局已可领 → 先领掉(领奖不占次数) → 再打满 3 次出击 + 全链路点击比对
     ⑤ 今日已领(绿勾) → 照样打满 3 次出击(2026-11-13 用户口径: 出击 1 次改 3 次)
     ⑥ 未达 → 出击 → 第 2 次达标就领 → 第 3 次照打 / 未达 ×3 → 打满收工 + 留证
-    ⑦ 真 sortie: 点出击 → 「离开征讨页」闸门 → 局内跑到超时；卡在征讨页 → 停手留证
+    ⑦ 真 sortie: 点出击 → 「离开征讨页」闸门 → 局内跑到超时；卡在征讨页 → 停手留证；
+       出击被吞(征讨页闪回) → 必须重点，不能白记一次出击
     ⑧ 结算页点「确定」→ 回征讨页
     ⑨ 未知页零点击 / dry 零点击零写盘 / 并发锁
     ⑫ 2026-12-04 改版专项: 结算页「确定结算」(gb_ok_v2) / 奖励槽三态(黄线+绿勾)
@@ -213,6 +214,25 @@ def case_sortie_real(rp):
     print(f"[{'ok  ' if not ok else '!!  '}] 局内不回征讨页 → 超时 sortie={ok} (期望 False)")
     return first_ok and rest_ok and (not ok), f"sortie={ok} 点击={got} 留证={rp.shots}"
 
+
+def case_sortie_swallowed(rp):
+    """⑦c 出击被吞（点完征讨页消失一拍又回来）→ 必须**重点**，不能白记一次出击。
+
+    ⭐ 2026-12-11 用户抓到: 第 2 次出击 3 秒就走完「进局内→征讨结束」，实际那一仗
+      根本没开打（点击压在领取弹窗的收场动画上被吞），于是「今日还有一次机会没出击」。
+      夹具用 holds 让 POP 只停 0.3s 再自动回征讨页 —— 正是「消失一拍又出现」的形状。
+    """
+    old_t = gb.FIGHT_TIMEOUT
+    gb.FIGHT_TIMEOUT = 6
+    try:
+        ok = gb.sortie(_sc())
+    finally:
+        gb.FIGHT_TIMEOUT = old_t
+    got = rp.real_clicks
+    go_hits = [p for p in got if abs(p[0] - C_GO[0]) <= 6 and abs(p[1] - C_GO[1]) <= 6]
+    print(f"[{'ok  ' if len(go_hits) == 2 else '!!  '}] 出击点了 {len(go_hits)} 次 (期望 2: 被吞后重点)")
+    print(f"[{'ok  ' if not ok else '!!  '}] 局内不回征讨页 → 超时 sortie={ok} (期望 False)")
+    return len(go_hits) == 2 and (not ok), f"出击={len(go_hits)} sortie={ok} 点击={got}"
 
 def case_sortie_stuck(rp):
     """⑦b 点出击后仍停在征讨页(次数用尽/网络慢) → 停手 + 留证，不进局内白等。"""
@@ -431,6 +451,60 @@ def case_n_nocnt(rp):
     print(f"[{'ok  ' if not ok else '!!  '}] sortie={ok} (期望 False: 没开打)")
     return (not ok) and clicks_ok, f"sortie={ok} 点击={rp.real_clicks}"
 
+class _ClickSpy:
+    """只记点击的 Screen 替身（⑦c 用: 那条路径与画面无关，纯逻辑）。"""
+
+    dry = False
+
+    def __init__(self, finder) -> None:
+        self.clicks: list[tuple[int, int]] = []
+        self._finder = finder
+
+    def click(self, hit, what: str = "", **_k) -> None:      # noqa: ARG002
+        self.clicks.append((hit[0], hit[1]))
+
+    def look(self, *names, **_k):
+        return {n: self._finder(n) for n in names}
+
+
+def case_sortie_swallow_logic(rp):      # noqa: ARG001
+    """⑦c 出击被吞: gb_go 消失一拍又出现 → 必须**重点一次**，不能白记一次出击。
+
+    ⭐ 2026-12-11 用户抓到「还有一次机会没出击」: 第 2 次出击 3 秒就走完
+      「进局内→征讨结束」，实际没开打（点击压在领取弹窗的收场动画上被吞）。
+      这里用替身按顺序喂 gb_go 的查找结果，直接验「闪回 → 重点」这条判定。
+    """
+    GO = (420, 1379, 0.99)
+    # 顺序: 找键 → 点后不在 → 又回来(点空) → 重点前找键 → 不在 → 不在(进局内)
+    seq = [GO, None, GO, GO, None, None]
+    idx = {"i": 0}
+
+    def finder(name):
+        if name != "gb_go":
+            return None
+        i = idx["i"]
+        idx["i"] = min(i + 1, len(seq) - 1)
+        return seq[i]
+
+    stub = _ClickSpy(finder)
+    real_find, real_fight, real_nap = gb._find, gb.fight, kit.nap
+    gb._find = lambda sc, name, th=None: finder(name)        # noqa: ARG005
+    gb.fight, kit.nap = (lambda sc: False), (lambda s: None)
+    try:
+        ok = gb.sortie(stub)
+    finally:
+        gb._find, gb.fight, kit.nap = real_find, real_fight, real_nap
+    n = len(stub.clicks)
+    good = n == 2 and not ok
+    print(f"[{'ok  ' if n == 2 else '!!  '}] 出击点了 {n} 次 (期望 2: 吞了要重点)")
+    print(f"[{'ok  ' if not ok else '!!  '}] sortie={ok} (期望 False: fight 未开打)")
+    return good, f"出击={n} sortie={ok} 点击={stub.clicks}"
+
+
+SORTIE_SCENES = [
+    ("⑦c 出击被吞(征讨页闪回)→重点不白记", [GS], case_sortie_swallow_logic),
+]
+
 N1204_SCENES = [
     ("⑫ 改版结算页 → 判 DONE + gb_ok 变体命中", [N_DONE], case_n_done),
     ("⑫b 改版奖励槽三态(黄线/绿勾)", [N_PEND, N_CLAIM, N_CLAIMED], case_n_states),
@@ -444,6 +518,7 @@ if __name__ == "__main__":
     rc = st.run("guild_boss 离线自检 · 改版专项（2026-12-04 结算页/奖励槽）", N1204_SCENES)
     rc |= st.run("guild_boss 离线自检 · 武装推荐弹窗专项（2026-10-14）", ARMED_SCENES)
     rc |= st.run("guild_boss 离线自检 · 公示期专项（2026-10-27）", NOTICE_SCENES)
+    rc |= st.run("guild_boss 离线自检 · 出击被吞专项（2026-12-11）", SORTIE_SCENES)
     if not ensure_fixtures():
         print("[SKIP] 历史场景（真帧夹具缺失，仅跑上方专项目）")
         raise SystemExit(rc)

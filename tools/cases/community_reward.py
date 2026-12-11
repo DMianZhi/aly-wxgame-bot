@@ -122,6 +122,24 @@ def _tap_go(sc, i: int) -> None:
     kit.nap(1.0)
 
 
+def _any_claim(sc):
+    """页面上任意一行还留着的「领取」按钮（没有则 None）。"""
+    for tpl in CLAIM_TPLS:
+        hits = sc.find_all(tpl, TH, max_hits=4, gap_ratio=0.5)
+        if hits:
+            return hits[0]
+    return None
+
+
+def _row_claim_left(sc, y: int):
+    """该行(y±40)是否还留着「领取」按钮；返回命中或 None（= 已被领掉）。"""
+    for tpl in CLAIM_TPLS:
+        for h in sc.find_all(tpl, TH, max_hits=4, gap_ratio=0.5):
+            if abs(h[1] - y) <= 40:
+                return h
+    return None
+
+
 def claim_rows(sc, n: int = 2) -> int:
     """点面板上可领的「领取」；返回点到几个。
 
@@ -148,6 +166,14 @@ def claim_rows(sc, n: int = 2) -> int:
         if kit.claim_if_present(sc):        # 可能弹「恭喜获得」
             kit.nap(1.0)
         used.append(hit[1])
+        # ⭐ 2026-12-11 用户抓到「桌面礼包没领到却报成功」: 旧版点完就 +1，从不回头确认。
+        #   点空(按钮在行外 8px)/条件未满足(没建快捷方式)时按钮**原样还在**，
+        #   于是计数为 1、用例返回 True。现在点完必须确认这一行的「领取」消失了。
+        if _row_claim_left(sc, hit[1]) is not None:
+            kit.nap(0.6)                    # 有的行点完要 1.5s 才刷新，再给一拍
+        if _row_claim_left(sc, hit[1]) is not None:
+            kit.log(f"  [warn] 领取#{done + 1} 点完按钮仍在 → 视为没领到(不计入)")
+            continue
         done += 1
         if done >= n:
             break
@@ -338,17 +364,24 @@ def run(sc, args) -> bool:
         if not open_panel(sc):       # 重开面板才会刷新出「领取」
             return False
 
+    ok = True
     if not args.extra.get("skip_claim"):
         kit.log(f"游戏圈页领取 {claim_rows(sc, 2)} 个")
         sc.click_base(*TAB_DESK, "切换「添加桌面」页签")
         kit.nap(1)
-        if claim_rows(sc, 1) == 0:
-            kit.log("[warn] 「添加桌面」页没找到可领的「领取」")
+        # 桌面礼包是「点了就该消失」的一次性奖励: 领到 0 个 = 真的没领到（不再静默放过）
+        had = _any_claim(sc)
+        desk = claim_rows(sc, 1)
+        if desk == 0 and had is not None:
+            kit.log(f"[warn] 桌面礼包点了没反应（「领取」仍在 y≈{had[1]}）→ 本次记为失败")
+            ok = False
+        elif desk == 0:
+            kit.log("「添加桌面」页没有可领的「领取」（可能今天已领过）")
 
     close_panel(sc)
     if not args.no_back:
         kit.goto_home(sc)
-    return True
+    return ok
 
 
 if __name__ == "__main__":
