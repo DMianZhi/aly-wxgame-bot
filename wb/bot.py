@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes  # noqa: F401  确保 ctypes.wintypes 可用
 from ctypes import wintypes
+import os
 import random
 import sys
 import time
@@ -141,6 +142,72 @@ def find_game_window(title_keyword: str, process_name: str = "") -> Optional[Win
     if not pool:
         return None
     return max(pool, key=lambda r: r.w * r.h)
+
+
+def client_frame(hwnd: int) -> tuple[int, int]:
+    """窗口外框比客户区多出的宽/高（标题栏 + 边框），用于「按客户区尺寸调窗口」。"""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return 0, 0
+    wr, cr = wintypes.RECT(), wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(wr)):
+        return 0, 0
+    if not user32.GetClientRect(hwnd, ctypes.byref(cr)):
+        return 0, 0
+    return (wr.right - wr.left) - cr.right, (wr.bottom - wr.top) - cr.bottom
+
+
+def window_client_rect(hwnd: int) -> Optional[WinRect]:
+    """按句柄取当前客户区矩形（屏幕坐标 + 尺寸）；窗口没了返回 None。"""
+    if not hwnd or not user32.IsWindow(hwnd):
+        return None
+    cr = wintypes.RECT()
+    if not user32.GetClientRect(hwnd, ctypes.byref(cr)):
+        return None
+    pt = wintypes.POINT(0, 0)
+    user32.ClientToScreen(hwnd, ctypes.byref(pt))
+    return WinRect(pt.x, pt.y, cr.right, cr.bottom, hwnd=hwnd)
+
+
+def set_client_size(rect: WinRect, w: int, h: int, *, x: int = 0, y: int = 0,
+                    settle: float = 0.5) -> Optional[WinRect]:
+    """把客户区调成 w×h，并把**外框**左上角移到屏幕 (x, y)；返回调整后的客户区矩形。
+
+    为什么要「外框换客户区」: 模板/点击全按客户区标定，而 MoveWindow 吃的是外框尺寸；
+    顶部还有 Windows 标题栏与边框，直接传 w×h 会让客户区小一圈（实测差 24x12）。
+
+    ⚠ 微信小游戏窗口有**最小宽度**（「福利」面板展开时 ~1145、收起后 ~427）:
+      设不进去不会被拒绝，只是实际尺寸不等于请求值 → 调用方**必须核对返回值**。
+    """
+    if rect is None or not rect.hwnd:
+        return None
+    fw, fh = client_frame(rect.hwnd)
+    if not user32.MoveWindow(rect.hwnd, int(x), int(y), int(w + fw), int(h + fh), True):
+        return None
+    time.sleep(settle)
+    return window_client_rect(rect.hwnd)
+
+
+def launch_game(uri: str) -> bool:
+    """用协议拉起 PC 微信小游戏（等价双击桌面快捷方式），返回是否成功发起。"""
+    if not uri:
+        return False
+    try:
+        os.startfile(uri)          # noqa: S606  协议 URL 交给 ShellExecute
+        return True
+    except OSError:
+        return False
+
+
+def wait_game_window(title_keyword: str, process_name: str = "", *,
+                     timeout: float = 90.0, interval: float = 1.0) -> Optional[WinRect]:
+    """等游戏窗口出现（拉起小游戏后要加载十几秒到几十秒）；超时返回 None。"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        rect = find_game_window(title_keyword, process_name)
+        if rect is not None:
+            return rect
+        time.sleep(interval)
+    return None
 
 
 def close_window(rect: WinRect, *, timeout: float = 6.0, dry: bool = False) -> bool:

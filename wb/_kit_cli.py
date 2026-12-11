@@ -184,10 +184,13 @@ def run_case(name: str, title: str, fn, *, plan: str = "", prefix: str = "",
              lock_ttl: float = 600.0, th: float = TH, need_home: bool = False,
              argv: list[str] | None = None, extra: tuple[str, ...] = (),
              extra_kv: tuple[str, ...] = (),
-             default_max: int = 1, default_timeout: float = 900.0) -> int:
+             default_max: int = 1, default_timeout: float = 900.0,
+             prepare=None) -> int:
     """用例统一入口：解析参数 → 开屏 → 单实例锁 → 跑 → 超时留证 → 收尾回首页。
 
     fn(sc, args) -> bool  返回「这次任务是否达成目标」。
+    prepare(args) -> bool 可选：**开屏之前**执行（如冷启动用例要先拉起游戏窗口；
+                          返回 False = 环境没准备好，直接退出码 2）。
     退出码: 0 成功 / 1 未达成 / 2 环境问题(没窗口等) / 3 已有实例在跑 / 4 超时。
 
     --json 模式下，stdout 只在最后打**一行**结构化结果（Result），人类日志全走 stderr。
@@ -211,7 +214,7 @@ def run_case(name: str, title: str, fn, *, plan: str = "", prefix: str = "",
     _c.CURRENT = res
     try:
         code = _run_locked(name, fn, args, prefix=prefix, lock_ttl=lock_ttl,
-                           th=th, need_home=need_home)
+                           th=th, need_home=need_home, prepare=prepare)
     finally:
         _c.CURRENT = None
 
@@ -227,8 +230,22 @@ def run_case(name: str, title: str, fn, *, plan: str = "", prefix: str = "",
 
 
 def _run_locked(name: str, fn, args: Args, *, prefix: str, lock_ttl: float,
-                th: float, need_home: bool) -> int:
+                th: float, need_home: bool, prepare=None) -> int:
     """run_case 的主体（开屏 → 锁 → 跑 → 留证 → 收尾）。返回退出码。"""
+    if prepare is not None:
+        # ⚠ 冷启动用例（daily_start）要在 open_screen 之前把游戏拉起来 ——
+        #   open_screen 找不到窗口会直接 code=2 退出，等不到用例体执行。
+        try:
+            if not prepare(args):
+                log("[fail] 启动准备失败（没有游戏窗口，且自动拉起没成功）")
+                if _c.CURRENT is not None:
+                    _c.CURRENT.error = "no-window"
+                return 2
+        except Exception as e:                    # noqa: BLE001 准备阶段异常同样算环境问题
+            log(f"[fail] 启动准备异常 {type(e).__name__}: {e}")
+            if _c.CURRENT is not None:
+                _c.CURRENT.error = f"prepare: {type(e).__name__}: {e}"
+            return 2
     try:
         sc = open_screen(dry=args.dry, th=th, prefix=prefix, timeout=args.timeout)
     except RuntimeError as e:

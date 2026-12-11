@@ -23,6 +23,9 @@ class BotConfig:
     step_timeout: float
     retry_interval: float
     dry_run: bool
+    standard_w: int = 845          # 每日首次启动用例的标准客户区宽（= REF_SIZE）
+    standard_h: int = 1521
+    launch_uri: str = ""            # PC 微信小游戏启动协议；空 = 不自动拉起
 
 
 def load(path: Path | None = None) -> BotConfig:
@@ -43,6 +46,9 @@ def load(path: Path | None = None) -> BotConfig:
         step_timeout=float(b["step_timeout"]),
         retry_interval=float(b["retry_interval"]),
         dry_run=bool(b["dry_run"]),
+        standard_w=int(w.get("standard_width", 845)),
+        standard_h=int(w.get("standard_height", 1521)),
+        launch_uri=str(d.get("launch", {}).get("uri", "")),
     )
 
 

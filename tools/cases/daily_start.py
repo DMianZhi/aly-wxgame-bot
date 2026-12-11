@@ -1,0 +1,369 @@
+#!/usr/bin/env python
+"""用例: 每日首次启动（冷启动 → 调窗口 → 进首页 → 关首充 → 领每日登录 → 清活动弹窗）。
+
+链路（2026-12-12 冷启动逐步实测）:
+    没窗口 --(weixin://launchapplet/…)--> 拉起小游戏（窗口中白屏几秒 → 启动页）
+    --(福利面板/「有1个礼包可领取」弹窗，**概率出现、不是每天都有**)--> 左上角关掉
+    --(窗口客户区调成 845x1521、外框贴屏幕左侧遮)--> 启动页 lg_splash_title
+    --(点「点击立即启动 / 继续」)--> 读条「获取数据 %」--> 首页
+    --(每日首充「新手礼包」弹窗 → 右上 X)-->
+    --(累计登录页 lg_login_title → 金色「领取奖励」)--> 恭喜获得(claim_btn 领取)
+    --> 累计登录(灰「已领取」) → 右上 X 关闭 --> 首页
+    --> 顺手清「无尽限时小组赛」「本周超频装备」「体力购买」「收益衰减」等活动弹窗
+
+判定:
+    * 停在首页(stage_btn) 即达成；首充/累计登录**不是每天都有**（当天已领、或重复运行），
+      看不到就跳过，不算失败
+    * 累计登录页**只能靠领完后的 X 出去**（该页没有返回键）→ 领不到就关不掉，
+      循环超时报 code=1 并留证
+    * 微信侧「福利」面板是固定像素的微信 UI，不随窗口缩放 → 这两张模板按**原生 1:1**
+      匹配（不进 Screen 的归一化路径）；游戏侧模板仍走 Screen 自适应
+
+窗口的两处坑（2026-12-12 实测）:
+    ⚠ 微信小游戏窗口有**最小宽度**：福利面板展开时 ~1145 收不起来 → 必须先收面板再调尺寸；
+      面板收起后窗口会自己缩成游戏视口（实测 427x1527），这时才能调成 845x1521
+    ⚠ 启动页按钮文字会随版本/状态变化（「点击立即启动」/「继续」）→ 模板找不到时按
+      845 基准固定位 (445,1182) 点（启动页只有这一个动作）
+
+用法:
+    .venv/Scripts/python.exe tools/cases/daily_start.py [--dry]
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import cv2  # noqa: E402
+
+from wb import bot as _bot  # noqa: E402
+from wb import kit  # noqa: E402
+from wb.cfg import CONF, TEMPLATE_PATH  # noqa: E402
+from wb.kit import log  # noqa: E402
+
+TH = 0.86
+
+SPLASH = "lg_splash_title"        # 启动页「雷霆战机」主标题（判页证据）
+START = "lg_start"                # 启动页「点击立即启动」（点击目标；失配走固定位）
+NEWBIE_X = "lg_newbie_x"          # 每日首充/新手礼包弹窗右上 X
+LOGIN_TITLE = "lg_login_title"    # 累计登录页标题
+LOGIN_CLAIM = "lg_login_claim"    # 累计登录页金色「领取奖励」
+LOGIN_DONE = "lg_login_done"      # 累计登录页灰色「已领取」
+LOGIN_X = "lg_login_x"            # 累计登录页右上 X（领完后才有）
+WX_PANEL = "lg_welfare_title"     # 微信侧福利面板「充值中心」（原生 1:1）
+WX_POPUP = "lg_welfare_popup"     # 微信侧「有1个礼包可领取」弹窗标题（原生 1:1）
+
+START_POS = (445, 1182)           # 845x1521 下启动按钮文字中心（实测）
+COLLAPSE_ICON = (54, 37)          # 微信小游戏窗口左上角「收起侧栏」图标（固定像素）
+WX_X_FROM_TITLE = (-242, 2)       # 福利弹窗标题中心 → 左上角 X 中心（实测 405,522 → 165,524）
+WX_POPUP_TH = 0.80
+WX_PANEL_TH = 0.85
+LAUNCH_TIMEOUT = 90.0             # 拉起后等窗口出现的上限（微信要转十几秒）
+SPLASH_WAIT = 60.0                # 等启动页出现 / 点掉启动按钮的上限
+POPUP_WAIT = 60.0                 # 启动后清弹窗的循环上限（含累计登录领取）
+POPUP_IDLE = 20.0                 # 认不出的弹窗挡住时，这么久没有任何动作就留证收手
+HOME_HOLD = 4.0                   # 首页连续稳定这么久才算「清干净」（首充/活动弹窗常在进门后 2~3s 才弹）
+CLICK_GRACE = 8.0                 # 点启动页后给读条的时间，期间不补点
+
+PLAN = """[dry] 计划:
+  没窗口 → weixin://launchapplet/ 拉起 → （福利面板/礼包弹窗，概率出现）左上角关掉
+  → 客户区 845x1521 + 贴屏幕左侧 → 启动页(点「点击立即启动/继续」) → 首页
+  → 每日首充「新手礼包」右上 X → 累计登录「领取奖励」→ 恭喜领取 → 右上 X
+  → 清活动弹窗（无尽小组赛/超频装备/体力购买/收益衰减）→ 停在首页
+  ⚠ 首充/累计登录当天已领过就不再出现（跳过不算失败）"""
+
+
+# ---------------------------------------------------------------- 原生 1:1 匹配（微信侧 UI）
+def _raw_find(img, name: str, th: float):
+    """在**原始帧**上做 1:1 匹配：微信侧固定像素 UI 不随游戏画布缩放，不能走归一化。"""
+    tpl = cv2.imread(str(TEMPLATE_PATH(name)))
+    if tpl is None or tpl.shape[0] > img.shape[0] or tpl.shape[1] > img.shape[1]:
+        return None
+    res = cv2.matchTemplate(img, tpl, cv2.TM_CCOEFF_NORMED)
+    _, score, _, loc = cv2.minMaxLoc(res)
+    if score < th:
+        return None
+    return (loc[0] + tpl.shape[1] // 2, loc[1] + tpl.shape[0] // 2, float(score))
+
+
+def _scroll_onscreen(sc: kit.Screen) -> None:
+    """把跑到屏幕左侧外面的窗口挪回 x=0（微信展开福利面板时会**向左长出去**）。
+
+    ⚠ 2026-12-12 实测: 845 宽的窗口点开福利面板后变成 1571x1523 @(-713,0) ——
+      面板整块在屏幕外，按客户区坐标算出来的点击点落在负坐标上，
+      轻则点空、重则点到别的窗口 → 必须先把窗口挪回来。
+    """
+    rect = _bot.find_game_window(CONF.title_keyword, CONF.process_name)
+    if rect is None or rect.x >= 0:
+        return
+    if sc.dry:
+        log(f"[dry] 窗口在屏幕外（x={rect.x}）→ 会挪回 x=0")
+        return
+    new = _bot.set_client_size(rect, rect.w, rect.h, x=0, y=rect.y)
+    if new is not None:
+        sc.rect = new
+        sc._invalidate()
+        log(f"窗口在屏幕外(x={rect.x}) → 已挪到 ({new.x},{new.y})")
+
+
+def close_welfare(sc: kit.Screen) -> bool:
+    """关掉微信侧「福利」面板 + 「有1个礼包可领取」弹窗；返回是否动过手。
+
+    ⚠ 这层是**概率出现**（用户口径：不是每天都有），所以判据要能干净地「不在场 → 零点击」。
+    先点弹窗自己的左上角 X（用户明确要求），再点窗口左上角「收起侧栏」把面板收起来 ——
+    面板不收，窗口最小宽度 ~1145，根本调不到 845。
+    """
+    touched = False
+    for _ in range(5):
+        _scroll_onscreen(sc)
+        img = sc.grab(fresh=True)
+        popup = _raw_find(img, WX_POPUP, WX_POPUP_TH)
+        if popup is not None:
+            x = popup[0] + WX_X_FROM_TITLE[0]
+            y = popup[1] + WX_X_FROM_TITLE[1]
+            if sc.dry:
+                log(f"[dry] 会点福利弹窗左上角 X @({x},{y})")
+                return True
+            sc.click_at(x, y, "福利弹窗左上角 X（关闭）")
+            touched = True
+            kit.nap(0.9)
+            continue
+        if _raw_find(img, WX_PANEL, WX_PANEL_TH) is not None:
+            if sc.dry:
+                log(f"[dry] 会点左上角收起福利面板 @{COLLAPSE_ICON}")
+                return True
+            sc.click_at(*COLLAPSE_ICON, "福利面板左上角「收起」")
+            touched = True
+            kit.nap(1.0)
+            continue
+        break
+    return touched
+
+
+# ---------------------------------------------------------------- 窗口
+def fit_window(sc: kit.Screen) -> bool:
+    """客户区调成标准 845x1521 + 外框贴屏幕左侧；被最小宽度卡住时先收面板再试。"""
+    want = (CONF.standard_w, CONF.standard_h)
+    for attempt in (1, 2):
+        rect = _bot.find_game_window(CONF.title_keyword, CONF.process_name)
+        if rect is None:
+            log("游戏窗口不见了")
+            return False
+        if (rect.w, rect.h) == want and rect.x <= 24:
+            sc.rect = rect
+            sc._invalidate()
+            log(f"窗口已就位: 客户区 {rect.w}x{rect.h} @({rect.x},{rect.y})")
+            return True
+        log(f"第{attempt}次调窗口: 现在 {rect.w}x{rect.h} → 目标 {want[0]}x{want[1]} + 贴左侧")
+        if sc.dry:
+            log("[dry] 会调窗口尺寸/位置（dry 不动窗口）")
+            return True
+        new = _bot.set_client_size(rect, *want, x=0, y=0)
+        if new is not None and (new.w, new.h) == want:
+            sc.rect = new
+            sc._invalidate()
+            log(f"窗口已调好: 客户区 {new.w}x{new.h} @({new.x},{new.y})")
+            return True
+        log(f"调完实际是 {new.w if new else '?'}x{new.h if new else '?'}"
+            "（微信最小宽度卡住 → 福利面板还没收掉？）")
+        close_welfare(sc)
+    return False
+
+
+# ---------------------------------------------------------------- 启动页
+def _game_ui_present(sc: kit.Screen) -> bool:
+    """启动页已经过去（首页或任一启动弹窗在场）。"""
+    st = sc.look("stage_btn", LOGIN_TITLE, NEWBIE_X)
+    return any(st.values())
+
+
+def enter_game(sc: kit.Screen) -> bool:
+    """等启动页并点掉「点击立即启动 / 继续」，直到进入首页或出现启动弹窗。
+
+    ⚠ 2026-12-12 实跑: 点下去后游戏要读条（「获取数据 %」）**几秒**，这期间启动页的
+      背景图还在 → 旧版每 2s 补点一次，白点了 2 下。现在点完先给 CLICK_GRACE 秒，
+      只有启动页还在才补点（最多 3 次）。
+    """
+    end = kit.now() + SPLASH_WAIT
+    next_click = 0.0
+    clicks = 0
+    while kit.now() < end:
+        if _game_ui_present(sc):
+            log("已过启动页（首页/启动弹窗已在）")
+            return True
+        if kit.now() < next_click:
+            kit.nap(0.6)
+            continue
+        st = sc.look(SPLASH, START, th=0.80)
+        if st.get(SPLASH) is None:
+            log("还没到启动页（白屏/加载中）→ 等一拍")
+            kit.nap(1.0)
+            continue
+        hit = st.get(START)
+        pos = (hit[0], hit[1], hit[2]) if hit is not None else (START_POS[0], START_POS[1], 0.0)
+        if sc.dry:
+            log(f"[dry] 会点启动页按钮 @({pos[0]},{pos[1]})")
+            return True
+        sc.click_at(pos[0], pos[1],
+                    "启动页「点击立即启动/继续」" if hit is not None else "启动页按钮(固定位兜底)")
+        clicks += 1
+        next_click = kit.now() + CLICK_GRACE
+        if clicks >= 3:
+            # 点了 3 次还不走 → 交给下面的 home/弹窗判定 + 留证
+            break
+    # 读条时间：等它自己进游戏（实测「获取数据 %」要几秒，慢的时候十几秒）
+    while kit.now() < end:
+        if _game_ui_present(sc):
+            return True
+        kit.nap(0.8)
+    sc.shot("start_fail_no_splash")
+    log("启动页点了多拍仍没进首页")
+    return False
+
+
+# ---------------------------------------------------------------- 启动后的弹窗
+def clear_start_popups(sc: kit.Screen) -> bool:
+    """清掉每日首充/累计登录/恭喜获得/活动弹窗，直到**稳定**停在首页。"""
+    t0 = kit.now()
+    end = t0 + POPUP_WAIT
+    last_act = t0
+    home_since: float | None = None
+    claimed = 0
+    closed_newbie = 0
+    closed_login = 0
+
+    while kit.now() < end:
+        # 认不出的弹窗把首页挡住：20s 没有任何可识别动作就留证收手（别干等到 60s）
+        if kit.now() - last_act > POPUP_IDLE and kit.now() - t0 > 8.0:
+            sc.shot("start_unknown_popup")
+            log(f"有认不出的弹窗挡住首页 {POPUP_IDLE:.0f}s → 留证收手")
+            break
+        # 1) 恭喜获得（累计登录/其它奖励的领取页）—— 不领没有返回键
+        if kit.claim_if_present(sc):
+            claimed += 1
+            last_act = kit.now()
+            kit.nap(0.9)
+            home_since = None
+            continue
+
+        st = sc.look(LOGIN_TITLE, LOGIN_CLAIM, LOGIN_DONE, LOGIN_X, NEWBIE_X, "stage_btn")
+
+        # 2) 累计登录（每日首次登录奖励）：先领，领完用右上 X 关
+        if st.get(LOGIN_TITLE) is not None:
+            home_since = None
+            if st.get(LOGIN_CLAIM) is not None:
+                sc.click(st[LOGIN_CLAIM], "累计登录「领取奖励」")
+                last_act = kit.now()
+                kit.nap(1.2)
+                continue
+            if st.get(LOGIN_X) is not None:
+                sc.click(st[LOGIN_X], "关闭累计登录页")
+                closed_login += 1
+                last_act = kit.now()
+                kit.nap(1.0)
+                continue
+            log("累计登录页在场，但领取键/关闭 X 都还没淡入 → 下一拍")
+            kit.nap(0.8)
+            continue
+
+        # 3) 每日首充（新手礼包）弹窗：右上 X 关闭
+        if st.get(NEWBIE_X) is not None:
+            home_since = None
+            sc.click(st[NEWBIE_X], "关闭每日首充/新手礼包弹窗")
+            closed_newbie += 1
+            last_act = kit.now()
+            kit.nap(0.9)
+            continue
+
+        # 4) 首页常驻活动弹窗（半透明遮罩会把 stage_btn 压下去，必须先清）
+        if kit.dismiss_group_popup(sc):
+            home_since = None
+            last_act = kit.now()
+            continue
+        if kit.dismiss_lowcap_popup(sc):
+            home_since = None
+            last_act = kit.now()
+            continue
+        if kit.close_stamina_popup(sc):
+            home_since = None
+            last_act = kit.now()
+            continue
+
+        # 5) 首页且没弹窗 → 连续稳定一段才算收工（弹窗之间有 1~2s 空档）
+        if st.get("stage_btn") is not None:
+            if home_since is None:
+                home_since = kit.now()
+            elif kit.now() - home_since >= HOME_HOLD:
+                log(f"首页稳定 · 首充弹窗关 {closed_newbie} 次 / 累计登录关 {closed_login} 次 "
+                    f"/ 恭喜领取 {claimed} 次")
+                return True
+        else:
+            home_since = None
+        kit.nap(0.7)
+
+    log(f"清弹窗循环超时（{POPUP_WAIT:.0f}s）· 首充 {closed_newbie} / 登录页 {closed_login} "
+        f"/ 领取 {claimed}")
+    return kit.is_home(sc)
+
+
+# ---------------------------------------------------------------- prepare（run_case 开屏前）
+def prepare(args) -> bool:
+    """开屏前确保游戏窗口在：没开就用微信协议拉起（dry 只报告、不拉起）。"""
+    rect = _bot.find_game_window(CONF.title_keyword, CONF.process_name)
+    if rect is not None:
+        log(f"游戏窗口已在 {rect} → 不重复拉起")
+        return True
+    if not CONF.launch_uri:
+        log("没有游戏窗口，且 config.toml 没配 [launch].uri")
+        return False
+    if args.dry:
+        log(f"[dry] 会拉起游戏: {CONF.launch_uri}")
+        return True
+    log(f"游戏没开 → 拉起: {CONF.launch_uri}")
+    if not _bot.launch_game(CONF.launch_uri):
+        log("拉起失败（协议没注册？检查桌面快捷方式「雷霆战机：集结」）")
+        return False
+    rect = _bot.wait_game_window(CONF.title_keyword, CONF.process_name,
+                                 timeout=LAUNCH_TIMEOUT)
+    if rect is None:
+        log(f"等 {LAUNCH_TIMEOUT:.0f}s 仍没出现游戏窗口")
+        return False
+    log(f"游戏窗口出来了: {rect}")
+    return True
+
+
+# ---------------------------------------------------------------- 主流程
+def run(sc: kit.Screen, args: kit.Args) -> bool:
+    if sc.dry:
+        log("[dry] 计划: 拉起(如需) → 关福利面板/弹窗 → 845x1521 贴左 → 启动页点继续 "
+            "→ 关每日首充 → 累计登录领取 → 清活动弹窗 → 停在首页")
+        close_welfare(sc)
+        return True
+
+    # 1) 微信侧福利面板/弹窗（概率出现）：先关掉，否则窗口收不到 845 宽
+    if close_welfare(sc):
+        log("福利面板/弹窗已关")
+
+    # 2) 窗口标准尺寸 + 贴屏幕左侧
+    if not fit_window(sc):
+        sc.shot("start_fail_window")
+        return False
+
+    # 3) 启动页 → 首页
+    if not enter_game(sc):
+        return False
+
+    # 4) 首充 + 每日登录 + 活动弹窗
+    ok = clear_start_popups(sc)
+    if not ok:
+        sc.shot("start_fail_popups")
+    return ok
+
+
+if __name__ == "__main__":
+    raise SystemExit(kit.run_case(
+        "daily_start", "每日首次启动（拉起→调窗口→进首页→关首充→领每日登录）", run,
+        plan=PLAN, prefix="start_", lock_ttl=300, th=TH,
+        prepare=prepare, default_timeout=420,
+    ))

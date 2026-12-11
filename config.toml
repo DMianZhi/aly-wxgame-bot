@@ -3,11 +3,19 @@
 [window]
 # 游戏窗口标题关键字（微信小程序窗口标题 = 游戏名）
 title_keyword = "雷霆战机"
+# 每日首次启动用例要把窗口调成的标准客户区（= 模板基准 REF_SIZE；先调尺寸再匹配）
+standard_width = 845
+standard_height = 1521
 # 进程名过滤：排除 Edge 等浏览器里同名标签页窗口；留空 = 不按进程过滤
 process_name = "WeChatAppEx"
 # 窗口截屏留边：去掉标题栏/边框像素（按实际窗口微调）
 trim_top = 32
 trim_rest = 8
+
+[launch]
+# PC 微信小游戏启动协议（桌面快捷方式「雷霆战机：集结」的目标）
+# 留空 = 不自动拉起，只认已经开着的窗口
+uri = "weixin://launchapplet/?app_id=wxae65611dd1391ed0"
 
 [bot]
 # 模板匹配置信度阈值（0~1，误识别就调高，找不到就调低）
