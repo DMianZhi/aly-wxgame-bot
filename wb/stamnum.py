@@ -21,6 +21,11 @@ digits（战力小字）、idigits、bdigits 都不同源（按高归一后正�
 4. 每块归一化到 20x24 画布，与 `templates/stamdigits/` 的 {0-9, slash} 字模匹配；
 5. 以 '/' 为锚：左为当前体力、右为上限。**任一字符置信不足就返回 None**
    （调用方按「读不到」保守处理，绝不按猜出来的数值继续扫）。
+6. **结构守卫**（2026-12-12）：「数字左侧紧贴着和数字一样高、却认不出的字形」→ None。
+   否则首位会变成 '?' 后被锚定逻辑**静默丢掉**，`64/120` 读成 `4/120`（实跑剩 64
+   就判「已低于 10」收工）。拒因记在 `LAST_REJECT` 里供调用方打日志。
+   ⚠ 字块被**高度过滤器整块滤掉**时这里看不到（墨已经不在了）→ 那一类只能靠
+   调用方的物理校验兜底（一轮最多掉 15 点），见 clear_stamina.read_stamina_check。
 
 自检: uv run python wb/stamnum.py --selftest
 """
@@ -49,6 +54,8 @@ MIN_SCORE = 0.72                # 单字最低置信
 TPL_DIR = ROOT / "templates" / "stamdigits"
 
 _TPL: list[tuple[str, np.ndarray]] | None = None
+# 最近一次读被什么理由拒绝（None=没被拒）。调用方（clear_stamina）读不到时打日志用。
+LAST_REJECT: str | None = None
 
 
 def _load_tpl() -> list[tuple[str, np.ndarray]]:
@@ -86,17 +93,30 @@ def mask_of(roi: np.ndarray) -> np.ndarray:
     return m
 
 
-def segments(mask: np.ndarray) -> list[np.ndarray]:
-    """按列投影切字符，只保留够高、够宽、不过宽的块。"""
+def _segment_blocks(
+        mask: np.ndarray,
+) -> tuple[list[np.ndarray], list[int], list[tuple[int, int, int, int, int]]]:
+    """按列投影切字符 → (blocks, xs, drops)。
+
+    blocks: 归一前的字形块（从左到右）；
+    xs:     每块的左边界（拆开后按切点换算，只用于「首字是不是漏了」的邻接判断，
+            允许几像素误差）；
+    drops:  被尺寸/面积过滤器丢掉的连通域 (x, y, w, h, area) —— 结构守卫要用。
+            2026-12-12: 高度门限 `MIN_H_RATIO*H` 只有 ~1px 余量，滚动/抖动的瞬态帧
+            会把首位整块滤掉，而**后半段仍然合法** → 「64/120」静默读成「4/120」。
+    """
     H = mask.shape[0]
     if H == 0:
-        return []
+        return [], [], []
     n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     keep = np.zeros_like(mask)
+    drops: list[tuple[int, int, int, int, int]] = []
     for i in range(1, n):
-        x, y, w, h, area = stats[i]
+        x, y, w, h, area = (int(v) for v in stats[i])
         if h >= H * MIN_H_RATIO and 3 <= w <= 60 and area >= 20:
             keep[lab == i] = 255
+        else:
+            drops.append((x, y, w, h, area))
     cols = (keep > 0).sum(axis=0)
     segs, s = [], None
     for x, c in enumerate(cols):
@@ -106,7 +126,7 @@ def segments(mask: np.ndarray) -> list[np.ndarray]:
             segs.append((s, x)); s = None
     if s is not None:
         segs.append((s, len(cols)))
-    out = []
+    out: list[tuple[int, np.ndarray]] = []
     for x0, x1 in segs:
         if x1 - x0 < MIN_SEG:
             continue
@@ -117,8 +137,13 @@ def segments(mask: np.ndarray) -> list[np.ndarray]:
         block = sub[ys[0]:ys[-1] + 1, :]
         if block.shape[0] < H * MIN_H_RATIO:
             continue
-        out.append(block)
-    return _split_wide(out)
+        out.append((x0, block))
+    parts = _split_wide(out)
+    return [b for _, b in parts], [x for x, _ in parts], drops
+
+def segments(mask: np.ndarray) -> list[np.ndarray]:
+    """按列投影切字符，只保留够高、够宽、不过宽的块。"""
+    return _segment_blocks(mask)[0]
 
 
 def _trim(b: np.ndarray) -> np.ndarray:
@@ -127,8 +152,8 @@ def _trim(b: np.ndarray) -> np.ndarray:
     return b[ys[0]:ys[-1] + 1, :] if len(ys) else b
 
 
-def _split_wide(blocks: list[np.ndarray], ratio: float = 1.55,
-                med: float | None = None, depth: int = 0) -> list[np.ndarray]:
+def _split_wide(blocks: list[tuple[int, np.ndarray]], ratio: float = 1.55,
+                med: float | None = None, depth: int = 0) -> list[tuple[int, np.ndarray]]:
     """把「两个字符粘在一起」的过宽块拆开（可递归：40/120 里 4|0 与 0|/ 会同时粘）。
 
     ⚠ 2026-12-06 实测: 「180/120」里 0 与 / 会粘成一块（宽 23，正常 13~14），
@@ -145,13 +170,13 @@ def _split_wide(blocks: list[np.ndarray], ratio: float = 1.55,
     if not blocks:
         return blocks
     if med is None:
-        med = float(np.median([b.shape[1] for b in blocks]))
-    out: list[np.ndarray] = []
-    for b in blocks:
+        med = float(np.median([b.shape[1] for _, b in blocks]))
+    out: list[tuple[int, np.ndarray]] = []
+    for x, b in blocks:
         w = b.shape[1]
-        parts = _cut_block(b, med) if (w > med * ratio and w >= 16) else None
+        parts = _cut_block(b, med, x) if (w > med * ratio and w >= 16) else None
         if parts is None:
-            out.append(b)
+            out.append((x, b))
         elif depth < 3:
             out.extend(_split_wide(parts, ratio, med, depth + 1))
         else:
@@ -159,7 +184,7 @@ def _split_wide(blocks: list[np.ndarray], ratio: float = 1.55,
     return out
 
 
-def _cut_block(b: np.ndarray, med: float) -> list[np.ndarray] | None:
+def _cut_block(b: np.ndarray, med: float, x: int = 0) -> list[tuple[int, np.ndarray]] | None:
     """在一块过宽的字形里找一个「投影谷」当切点；切不动返回 None。
 
     ⚠ 2026-12-12 实测（cs_20261212-035120「40/120」整行读不出 → clear_stamina code=1）:
@@ -182,24 +207,32 @@ def _cut_block(b: np.ndarray, med: float) -> list[np.ndarray] | None:
         return None
     tied = np.where(inner == low)[0]
     idx = MIN_SEG + int(tied[-1])          # 并列 → 取最右（0 内壁 vs 0|/ 交界）
-    return _mk(b, idx, med)
+    return _mk(b, idx, med, x)
 
 
-def _trim_h(b: np.ndarray) -> np.ndarray:
-    """去掉左右空列（切点落在字符间隙里时会带进 2~3 列空白，宽度一虚高就认不准）。"""
+def _trim_h(b: np.ndarray, ret_dx: bool = False):
+    """去掉左右空列（切点落在字符间隙里时会带进 2~3 列空白，宽度一虚高就认不准）。
+
+    ret_dx=True 时同时返回被裁掉的左侧列数 —— 拆块后要换算回 ROI 里的绝对 x。
+    """
     xs = np.where((b > 0).any(axis=0))[0]
-    return b[:, xs[0]:xs[-1] + 1] if len(xs) else b
+    if not len(xs):
+        return (0, b) if ret_dx else b
+    out = b[:, xs[0]:xs[-1] + 1]
+    return (int(xs[0]), out) if ret_dx else out
 
 
-def _mk(b: np.ndarray, idx: int, med: float) -> list[np.ndarray] | None:
+def _mk(b: np.ndarray, idx: int, med: float,
+        x: int = 0) -> list[tuple[int, np.ndarray]] | None:
     """按 idx 切，切歪了（某半明显不是单个字符）返回 None。"""
-    left, right = _trim_h(_trim(b[:, :idx])), _trim_h(_trim(b[:, idx:]))
+    dxl, left = _trim_h(_trim(b[:, :idx]), ret_dx=True)
+    dxr, right = _trim_h(_trim(b[:, idx:]), ret_dx=True)
     if left.shape[1] < MIN_SEG or right.shape[1] < MIN_SEG:
         return None
     # 只挡住「切得离谱」的情况；宽的那半交给递归继续切（40/ = 40 + / = 4 + 0 + /）
     if left.shape[1] > med * 2.6 or right.shape[1] > med * 2.6:
         return None
-    return [left, right]
+    return [(x + dxl, left), (x + idx + dxr, right)]
 
 
 def norm(block: np.ndarray) -> np.ndarray:
@@ -228,12 +261,18 @@ def classify(block: np.ndarray) -> tuple[str, float]:
 
 
 def read_frame(frame: np.ndarray, cx: float, cy: float,
-               *, min_score: float = MIN_SCORE) -> dict | None:
-    """从一帧读体力。返回 {'cur','cap','raw','scores'}；认不出返回 None。"""
+               *, min_score: float = MIN_SCORE, guard: bool = True) -> dict | None:
+    """从一帧读体力。返回 {'cur','cap','raw','scores'}；认不出返回 None。
+
+    guard=True: 开「首位数字泄漏」结构守卫（见下面的 VETO 段）。guard=False 只给
+    自检做负向对照用 —— 对比「开/关守卫」两种结果证明确实是守卫救下了误读。
+    """
+    global LAST_REJECT
+    LAST_REJECT = None
     roi = roi_of(frame, cx, cy)
     if roi.size == 0:
         return None
-    blocks = segments(mask_of(roi))
+    blocks, xs, _drops = _segment_blocks(mask_of(roi))
     if not blocks:
         return None
     chars, scores = [], []
@@ -266,6 +305,22 @@ def read_frame(frame: np.ndarray, cx: float, cy: float,
     cap_sc = min(scores[idx + 1:idx + 1 + ri]) if ri else 0.0
     if cur_sc < min_score or cap_sc < min_score:
         return None
+    # ---- VETO: 首位数字被认成 '?' 却当成噪声丢掉了吗？（2026-12-12 实跑事故）----
+    # 第 11 轮后画面是 64/120，却读回 4/120：首位变成 '?'（笔画滚动/形变）后被
+    # `rfind('/')` 的锚定逻辑**静默截掉** —— 后半段完全合法，一次 60 点的跳变就被
+    # 当成真的 → clear_stamina 判「已低于 10」提前收工（实跑剩 64 就停）。
+    # 所以「数字紧贴着和数字一样高、却认不出的字形」一律拒绝，交给调用方重读。
+    #   · 未满上限时左侧有「4:36」倒计时小字，比数字矮 ~20%（14/18）且与数字隔 ~14px，
+    #     两道条件都拦不在它身上（11 张真帧零误伤，见 stamnum_selftest）。
+    #   · 注意：字块被「高度过滤器」整块丢掉的情况这里看不到（墨那块已经不在了），
+    #     只能靠调用方的物理校验（一轮最多掉 15 点）兜底 —— 见 clear_stamina。
+    if guard:
+        hd = float(np.median([blocks[j].shape[0] for j in range(li, idx)]))
+        if li >= 1 and chars[li - 1] == "?" \
+                and blocks[li - 1].shape[0] >= hd * 0.85 \
+                and xs[li - 1] + blocks[li - 1].shape[1] >= xs[li] - 4:
+            LAST_REJECT = f"数字左侧紧贴认不出的字形（raw={raw!r}）"
+            return None
     return {"cur": int(cur_s), "cap": int(cap_s), "raw": raw,
             "scores": scores}
 

@@ -112,6 +112,50 @@ def scene_noop(rp):
     return ok, (f"run()={res}（期望 True）点击={clicks}（期望空：体力没超上限就什么都不点）")
 
 
+def _with_stub_read(seq, fn, over=None):
+    """把 stamnum.read 换成按序列返回（over 非 None 时连带桩住 over_cap）。"""
+    it = iter(seq)
+    orig_read, orig_over = cs.stamnum.read, cs._stam.over_cap
+    cs.stamnum.read = lambda _sc: next(it)
+    if over is not None:
+        cs._stam.over_cap = lambda _sc: over
+    try:
+        return fn()
+    finally:
+        cs.stamnum.read, cs._stam.over_cap = orig_read, orig_over
+
+def scene_read_retry(rp):
+    """⑦ 误读（64 → 4）必须重读，重读对了就以真值为准。"""
+    got, kind = _with_stub_read(
+        [{"cur": 4, "cap": 120}, {"cur": 64, "cap": 120}],
+        lambda: cs.read_stamina_check(object(), 79, gap=0))
+    ok = kind == "ok" and got is not None and got["cur"] == 64
+    return ok, (f"首次读 4（推算 79，不可能）→ kind={kind} "
+                f"cur={None if got is None else got['cur']}（期望 ok / 64）")
+
+def scene_read_implausible(rp):
+    """⑧ 连着都读成 4 → 判不可信，停手（不能拿错读数继续扫）。"""
+    got, kind = _with_stub_read(
+        [{"cur": 4, "cap": 120}] * 3,
+        lambda: cs.read_stamina_check(object(), 79, gap=0))
+    ok = kind == "implausible" and got is None
+    return ok, f"三次都读 4 → kind={kind}（期望 implausible，绝不采信）"
+
+def scene_read_unreadable(rp):
+    """⑨ 一次都读不到 → unreadable（保持旧行为: 按推算走，但不据此判成功）。"""
+    got, kind = _with_stub_read([None] * 3,
+                               lambda: cs.read_stamina_check(object(), 79, gap=0))
+    ok = kind == "unreadable" and got is None
+    return ok, f"三次都读不到 → kind={kind}（期望 unreadable）"
+
+def scene_start_pill(rp):
+    """⑩ 起始读数与「药丸亮黄」矛盾时必须重读（209 读成 9 的假成功）。"""
+    got = _with_stub_read([{"cur": 9, "cap": 120}, {"cur": 209, "cap": 120}],
+                          lambda: cs.read_stamina_start(object(), gap=0), over=True)
+    ok = got is not None and got["cur"] == 209
+    return ok, (f"药丸亮黄却先读成 9 → 重读得 "
+                f"{None if got is None else got['cur']}（期望 209）")
+
 def scene_no_ad(rp):
     """⑥ 硬约束：源码里不许出现对「双倍奖励」的点击。"""
     src = Path(cs.__file__).read_text(encoding="utf-8")
@@ -131,4 +175,8 @@ if __name__ == "__main__":
         ("④ 面板压暗态 + 上限内 → 仍判 False(盲区回归)", [PANEL_OK], scene_panel_ok),
         ("⑤ 已在 10~20 区间 → 零点击", [LOW], scene_noop),
         ("⑥ 硬约束：绝不点双倍奖励", [], scene_no_ad),
+        ("⑦ 回读 64→4 这类误读要重读", [], scene_read_retry),
+        ("⑧ 误读持续 → 停手不采信", [], scene_read_implausible),
+        ("⑨ 完全读不到 → unreadable(不判成功)", [], scene_read_unreadable),
+        ("⑩ 起始读数与药丸亮黄矛盾 → 重读", [], scene_start_pill),
     ])

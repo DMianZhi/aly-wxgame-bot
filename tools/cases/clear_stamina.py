@@ -31,8 +31,16 @@
     - 单次消耗: 按钮右侧「⚡10/⚡15」模板（区分度实测 1.00 vs 0.85）
     - 「只掉 1 个材料」的行不扫（材料槽纹理 σ/μ 判空，见 mats_in_row）
     ⚠ 读不出体力数值时**不盲扫**：先回首页再读一次，仍失败就停手报错。
-    ⚠ 读数与推算（上一轮 - 本轮消耗）不一致时以推算为准并记日志：
-      顶栏字模缺字形（如 8）时会读错，推算链路不受影响。
+    - 回读以**真值**为准，但必须先过**物理校验**（`read_stamina_check`）：一次扫荡
+      最多扣 15 点，读数不在 [本轮之前-15, 本轮之前] 内一律重读；重读仍矛盾 → 停手
+      报错（code=1），绝不拿错读数继续扫。
+      ⚠ 2026-12-12 实跑: 64/120 被读成 4/120（首位漏了）→ 旧版「以回读为准」直接
+        采信 → 判「已低于 10」收工，用户: 「还剩 60+ 就停止了」。
+      ⚠ 2026-12-12 早先: 「以推算为准」那版反过来 —— 消耗认不出按 15 推算，实际只掉
+        12.5 → 第 8 轮推算 20 就收工，画面还剩 40 → 报成功但没清到。两个极端都不行，
+        真正的约束是「一轮最多掉 15 点」。
+    ⚠ 起始读数用**药丸是否亮黄**（`wb/stamina.py`，与 OCR 不同源）交叉验一次：
+      超上限却读成 ≤上限 → 重读，防「209 读成 9 → 什么都不点却报成功」。
 
 用法
     uv run python tools/cases/clear_stamina.py [--max N] [--dry]
@@ -48,6 +56,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from wb import bot as _bot  # noqa: E402
 from wb import kit  # noqa: E402
+from wb import stamina as _stam  # noqa: E402   # 只用来交叉验一次起始读数
 from wb import stamnum  # noqa: E402
 from wb.kit import log  # noqa: E402
 from tools.cases import sweep_stage as sw  # noqa: E402
@@ -57,6 +66,8 @@ from tools.cases.clear_bag import clear_if_full  # noqa: E402   # 背包满自�
 TARGET_LO = 10           # 目标下限：至少留 10 点
 TARGET_HI = 21           # 目标上限：<=20 即达标（10~20；扫荡整跳 10/15，可能正好停在 20）
 MAX_ROUNDS = 40          # 过冲保护：一轮 10~15 体力，40 轮够清 ~550
+MAX_ROUND_DROP = 15      # 物理上限：一次扫荡最多扣 15 点（⚡15 是面板上的最大消耗）
+REGEN_SLACK = 1          # 读数比推算大 1 以内算自然恢复/取整边界
 STAR_FIRST = 4           # 用户口径：先扫 4星材料，没了再降级到 5星
 MAT = "auto"             # 材料类型：读 4 个计数取**真正最少**（沿用项目口径）
 
@@ -200,6 +211,58 @@ def read_stamina(sc: kit.Screen, tries: int = 2, gap: float = 0.6):
             return r
         if i + 1 < tries:
             kit.nap(gap)
+    if stamnum.LAST_REJECT:
+        log(f"（拒读原因: {stamnum.LAST_REJECT}）")
+    return None
+
+def read_stamina_check(sc: kit.Screen, expect: int, *, tries: int = 3,
+                       gap: float = 0.7):
+    """读回体力，并用「物理可能」校验读数 —— 一轮最多掉 MAX_ROUND_DROP 点。
+
+    ⚠ 2026-12-12 实跑: 第 11 轮后画面是 **64/120**，却读回 **4/120**（首位被静默丢掉，
+      后半段完全合法）→ 旧版「以回读为准」直接采信 → 判「已低于 10」收工，实际还剩 64
+      （用户: 「还剩 60+ 就停止了」）。一次扫荡最多扣 15 点，**掉 60 点是不可能的**
+      → 这种读数必须重读；重读仍是这个值就不能按它继续（否则 64 扫一次可能真的归零）。
+
+    返回 (读数|None, 状态)：
+      ok          —— 读数在 [expect-15, expect+1] 内，可以采信
+      unreadable  —— 一次都没读到（旧行为：按推算继续，且不据此判成功）
+      implausible —— 读到了，但每次都对不上物理约束（必须停手，不能盲扫）
+    """
+    saw_value, bad = False, []
+    for i in range(max(1, tries)):
+        r = read_stamina(sc, tries=1)
+        if r is not None:
+            saw_value = True
+            if expect - MAX_ROUND_DROP <= r["cur"] <= expect + REGEN_SLACK:
+                if bad:
+                    log(f"（先读到 {bad} 与推算 {expect} 矛盾 → 已重读，取 {r['cur']}）")
+                return r, "ok"
+            bad.append(r["cur"])
+        if i + 1 < tries:
+            kit.nap(gap)
+    if not saw_value:
+        return None, "unreadable"
+    log(f"⚠ 回读 {bad} 与推算 {expect} 矛盾（一轮最多掉 {MAX_ROUND_DROP} 点）")
+    return None, "implausible"
+
+def read_stamina_start(sc: kit.Screen, tries: int = 3, gap: float = 0.8):
+    """起始读数：再用「药丸是否亮黄」交叉验一次（超上限时数字必 > 上限）。
+
+    同一个病（首位漏读 → 数值缩 10 倍）也会发生在起始：比如 209 读成 09 = 9，
+    旧版随后就报「已只剩 10 多，什么都不点」→ **没干活却报成功**（014 兜底）。
+    超上限时药丸是亮黄（stamina.py 的独立判据，与 OCR 不同源）→ 两边矛盾就重读。
+    """
+    for i in range(max(1, tries)):
+        r = read_stamina(sc, tries=1)
+        if r is not None:
+            over = _stam.over_cap(sc)
+            if over is True and r["cur"] <= r["cap"]:
+                log(f"⚠ 药丸亮黄(超上限) 却读成 {r['cur']}/{r['cap']} → 数字疑似漏位，重读")
+            else:
+                return r
+        if i + 1 < tries:
+            kit.nap(gap)
     return None
 
 def one_round(sc: kit.Screen, idx: int, stars: int, remain: int):
@@ -252,7 +315,7 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         kit.nap(1.2)
     kit.goto_home(sc)
 
-    st = read_stamina(sc, tries=3, gap=0.8)
+    st = read_stamina_start(sc)
     if st is None:
         log("读不到顶部体力数值（字模缺字形/入口未命中）→ 不盲扫，退出")
         sc.shot("clear_stamina_unreadable")
@@ -288,20 +351,29 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             reason = r
             break
         ok += 1
+        prev = remain                       # 本轮扫之前的读数（物理校验的下限锚点）
         remain -= cost
-        # ⭐ 2026-12-12: 回读为准（旧版反过来「以推算为准」，代价是连错 4 轮）。
-        #   cs2_20261212 实跑: 每轮「消耗认不出 → 按 15 保守处理」，实际每轮只掉 ~12.5 →
-        #   推算 95/65/50/35 一路低于真实值，第 8 轮推算 20 就判「已达目标」收工，
-        #   而画面上还剩 40（留证 _cs2_clear_stamina_final.png 就是 40/120）——
-        #   报成功但根本没清到 10~20。现在回读成功就以回读为准，推算只用来挑行。
-        chk = read_stamina(sc, tries=3, gap=0.7)
-        if chk is None:
-            log(f"第 {i} 轮后回读失败（3 次）→ 按推算 {remain} 继续，但**不会据此判成功**")
-        else:
+        # ⭐ 2026-12-12: 回读为准 + **物理校验**（旧版要么「以推算为准」要么「以回读为准」，
+        #   两个都不带常识）:
+        #   · cs2_20261212: 每轮「消耗认不出 → 按 15」，实际只掉 ~12.5 → 推算低于真实值，
+        #     第 8 轮推算 20 就收工，画面还 40（_cs2_clear_stamina_final.png）→ 假成功。
+        #   · cs_20261212-153418: 第 11 轮后画面 64/120 被读成 4/120（首位被静默丢掉）→
+        #     旧版「以回读为准」采信 → 判「已低于 10」收工，用户: 「还剩 60+ 就停止了」。
+        #   → 读数必须落在 [本轮之前 - 15, 本轮之前] 内；掉几十点的读数一律重读，
+        #     重读仍矛盾就停手（不能拿错误读数继续扫）。
+        chk, kind = read_stamina_check(sc, prev)
+        if kind == "ok":
             if chk["cur"] != remain:
                 log(f"⚠ 回读 {chk['cur']} ≠ 推算 {remain} → 以回读为准（推算只是挑行用的保守估计）")
             remain = chk["cur"]
             log(f"第 {i} 轮后: 剩余 {remain}（回读）")
+        elif kind == "unreadable":
+            log(f"第 {i} 轮后回读失败 → 按推算 {remain} 继续，但**不会据此判成功**")
+        else:
+            log(f"⚠ 第 {i} 轮后读数不可信（推算 {prev}）→ 停手，不拿错误读数继续扫")
+            remain = prev
+            reason = "read_implausible"
+            break
         if remain < TARGET_LO:
             log(f"⚠ 剩余 {remain} 已低于 {TARGET_LO}（本轮消耗 {cost}，无法再细分）")
             reason = "overshoot"
@@ -312,8 +384,10 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         kit.nap(0.4)
 
     log(f"完成: 扫荡 {ok} 轮，剩余 {remain} 点，停止原因={reason}")
-    # 收尾: 面板还开着（压暗不影响读数），再确认一次；读不到就不判成功
-    fin = read_stamina(sc, tries=3, gap=0.7)
+    # 收尾: 面板还开着（压暗不影响读数），再确认一次；读不到/对不上就不判成功
+    fin, fkind = read_stamina_check(sc, remain)
+    if fkind == "implausible":
+        log("⚠ 收尾读数不可信 → 不判成功（下轮重跑即可）")
     if fin is not None:
         if fin["cur"] != remain:
             log(f"收尾回读 {fin['cur']} ≠ 记录 {remain} → 以收尾回读为准")

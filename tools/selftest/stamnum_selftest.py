@@ -28,7 +28,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+import cv2  # noqa: E402
+
 from wb import kit, selftest_kit as st, stamnum as sn  # noqa: E402
+from wb.bot import find_on_frame  # noqa: E402
+from wb.cfg import SHOTS_DIR  # noqa: E402
 
 # (帧名, 期望当前体力, 期望上限)
 CASES: list[tuple[str, int, int]] = [
@@ -57,7 +61,42 @@ def scene_read(expect_cur: int, expect_cap: int):
     return _scene
 
 
+def scene_veto(rp):
+    """结构守卫：首位被认成 '?' 时**必须拒读**，不能静默读成 65。
+
+    2026-12-12 实跑事故的同等形状：cs_20261212-153418 里第 11 轮后画面是 64/120，
+    读回 4/120（首位丢了）→ 用例判「已低于 10」提前收工。这里用 165/120 真帧模拟
+    「首位 1 认不出」：guard=False 会读出 65/120（10 倍量级误差），guard=True 必须 None。
+    """
+    img = cv2.imread(str(SHOTS_DIR / "_cs_stam165.png"))
+    hit = find_on_frame(img, "stamina_entry", sn.ENTRY_TH)
+    if hit is None:
+        return False, "夹具里找不到体力入口"
+    orig = sn.classify
+
+    def run_once(guard: bool):
+        calls = {"n": 0}
+
+        def fake(block):
+            calls["n"] += 1
+            return ("?", 0.10) if calls["n"] == 1 else orig(block)
+
+        sn.classify = fake
+        try:
+            got = sn.read_frame(img, hit[0], hit[1], guard=guard)
+            return got, sn.LAST_REJECT
+        finally:
+            sn.classify = orig
+
+    got_veto, reject = run_once(True)
+    got_old, _ = run_once(False)
+    ok = got_veto is None and got_old is not None and got_old["cur"] == 65
+    return ok, (f"守卫生效→{got_veto}（期望 None） / 关守卫→"
+                f"{'None' if got_old is None else got_old.get('raw')}（期望 65/120）"
+                f" / 拒因={reject}")
+
 if __name__ == "__main__":
     cases = [(f"读 {name} → {cur}/{cap}", [name], scene_read(cur, cap))
              for name, cur, cap in CASES]
+    cases.append(("首位认不出 → 拒读(不许读成 65)", [], scene_veto))
     st.run_one("stamnum 体力数字读取自检", cases)
