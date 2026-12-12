@@ -131,10 +131,44 @@ def dismiss_lowcap_popup(sc: Screen, *, allow: bool = False, settle: float = 0.8
     return True
 
 
+# ⚠ 2026-12-13 新增: 「快速进阶」详情页上的「尚未选择经验材料，无法进行快速进阶，
+#   请先选择足够的经验材料。」弹窗（真帧 shots/_quickadv_fail_tab_armor.png）。
+#   它盖在详情页上、**没有右上 X**（只有蓝「取消进阶」/ 绿「选择经验」两个键），
+#   却带一枚通用蓝 X —— stamina_popup_open 的辅助判据(sweep_close)会把它误认成
+#   「体力购买」→ 清障连点 X 20 次空转，quickadv 之后 star/endless/act/rw/cr/cs2
+#   全部 code=1（2026-12-13 01:08~01:17 整批，留证帧逐像素相同 = 一直停在这个弹窗上）。
+NOPICK_TITLE = "qa_nopick"     # 弹窗两行固定文案（真帧正验 1.000 / 141 张夹具帧 ≤0.75）
+NOPICK_TH = 0.92
+NOPICK_CANCEL = (281, 903)     # 蓝「取消进阶」中心（基准 845x1521 真帧实测）
+
+def nopick_popup_open(sc: Screen) -> bool:
+    """「尚未选择经验材料」弹窗在场？（盖在快速进阶详情页上、没有 X）"""
+    return sc.find(NOPICK_TITLE, th=NOPICK_TH) is not None
+
+def close_nopick_popup(sc: Screen, *, settle: float = 0.7) -> bool:
+    """点蓝「取消进阶」关掉「尚未选择经验材料」弹窗（零消耗、不动任何材料选择）。
+
+    返回是否处理过。⛔ 绝不点绿「选择经验」（会把流程推进到选料面板）。
+    """
+    if sc.dry:
+        if nopick_popup_open(sc):
+            log("[dry] 会点「取消进阶」关闭「未选经验材料」弹窗")
+            return True
+        return False
+    if not nopick_popup_open(sc):
+        return False
+    sc.click_base(*NOPICK_CANCEL, "关闭「未选经验材料」弹窗(取消进阶)")
+    _c.time.sleep(settle)
+    return True
+
 def stamina_popup_open(sc: Screen) -> bool:
     """「体力购买」弹窗是否在场：标题(强) / X(强) / 通用蓝 X(辅助)。"""
     if lowcap_popup_open(sc):
         # 收益衰减提示框的 X 与体力弹窗同款（都是面板右上 X）→ 不排除就会死点 X 空转到收尾
+        return False
+    if nopick_popup_open(sc):
+        # 「未选经验材料」弹窗同样带通用蓝 X(sweep_close 0.99 命中) → 不清除排除条件
+        # 就会被当成体力弹窗，死点被弹窗遮住的 X（2026-12-13 整批连坐的直接原因）
         return False
     if sc.find(STAMINA_TITLE, th=STAMINA_TITLE_TH) is not None:
         return True
@@ -317,6 +351,12 @@ def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
             _c.time.sleep(wait)
             continue
         # 遗留的「体力购买」弹窗**不压暗**首页(is_home 照样 True)却盖住商城入口 → 必须先清
+        if not sc.dry and close_nopick_popup(sc):
+            # 「未选经验材料」弹窗盖在快速进阶详情页上、没有 X → 先点「取消进阶」回详情页，
+            # 下一拍才能找到详情页 X / 返回键（不清它就会一直卡到 tries 用完、连坐后续用例）
+            stuck = False
+            _c.time.sleep(wait)
+            continue
         if not sc.dry and close_stamina_popup(sc):
             stuck = False
             _c.time.sleep(wait)

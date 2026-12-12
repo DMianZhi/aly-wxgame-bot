@@ -314,6 +314,13 @@ def refine_row_s(sc: kit.Screen) -> int:
     for rnd in range(1, qa.ROW_MAX + 1):
         # ⚠ 品质判色必须在面板展开**前**的默认态上做(展开后数字牌漂移)
         img = sc.grab()
+        # ⚠ 2026-12-13: 上一条用例/本用例误按黄键会留下「尚未选择经验材料」弹窗 ——
+        #   它盖在详情页上、没有 X，不清掉的话后面「调整数量/选经验/快速进阶」全套落空，
+        #   而且退出时把游戏留在弹窗上 → 后续所有用例连坐(见 quick_advance.TH_NOPICK)。
+        if qa.exp_no_pick(sc, img):
+            log("⚠ 「尚未选择经验材料」弹窗在场 → 先关掉(取消进阶), 本行放弃")
+            qa.dismiss_exp_no_pick(sc, note="pre")
+            return done
         if _exp_over(sc, img):
             log("⚠ 「经验过多」提示在场 → 停止 S 装升蓝(本轮及后续全部放弃)")
             return STOP_ALL
@@ -377,7 +384,7 @@ def refine_row_s(sc: kit.Screen) -> int:
                 _dismiss_exp_over(sc)
                 return STOP_ALL
             # ⭐ 2026-10-31 用户口径: 「所选经验材料不足」→ 关弹窗, 本行放弃, **继续下一行**
-            r = qa.skip_if_exp_low(sc, rnd)
+            r = qa.skip_if_mat_popup(sc, rnd)
             if r is not None:
                 return r
             return -1
@@ -396,7 +403,7 @@ def refine_row_s(sc: kit.Screen) -> int:
                 break
             # ⭐ 2026-10-31 用户口径: 「所选经验材料不足」弹窗 → 点蓝「选择经验」+ 面板 X 关掉,
             #   本行放弃, 继续下一行(绝不点绿「快速扫荡」= 花扫荡资源)。
-            r = qa.skip_if_exp_low(sc, rnd)
+            r = qa.skip_if_mat_popup(sc, rnd)
             if r is not None:
                 return r
             kit.nap(0.8)

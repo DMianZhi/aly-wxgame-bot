@@ -52,6 +52,17 @@ TH_ADJ = 0.90            # 「调整数量」: 与「确定」同类同位置(�
 TH_CLAIM = 0.92          # 「领取」: 多页同款(弹层实测 0.945) → 抬高
 TH_ENTRY = 0.88          # 「快速进阶」入口绿键
 TH_EXPLOW = 0.90         # 「所选经验材料不足」弹窗(文字行 / 蓝色「选择经验」)
+# ⚠ 2026-12-13 新增: 详情页上的**另一种**弹窗 ——
+#   「尚未选择经验材料，无法进行快速进阶，请先选择足够的经验材料。」
+#   (真帧 shots/_quickadv_fail_tab_armor.png / _star_fail_unknown_page.png 同帧)
+#   起因: 详情页淡入早期 page() 误判 LIST → 切页签的点击落在详情页黄键「快速进阶」上
+#   (页签 x=304/449, y=1299 与黄键同一带) → 没选料就按了进阶 → 弹它。
+#   它盖在详情页上、**没有 X**(只有蓝「取消进阶」/ 绿「选择经验」)，用例一直点详情页
+#   右上 X 白点 20 次；之后的用例又把它当「体力购买」弹窗死点 X → 整批 code=1 连坐
+#   (logs/quickadv_20261213-010841.log + 01:10~01:17 全部用例)。
+TH_NOPICK = 0.92         # 两行固定文案 qa_nopick: 真帧正验 1.000 / 141 张夹具帧 ≤0.75
+NOPICK_CANCEL = (281, 903)   # 蓝「取消进阶」中心(基准 845x1521 真帧实测)
+NOPICK_PICK = (592, 902)     # 绿「选择经验」中心(兜底路径: 开选料面板再关)
 
 REF = (814, 1507)        # 模板与坐标的实测帧尺寸
 NAP_UI = 0.7             # 普通界面反应(用户明确要求加快 → 每次点击后都有 page() 复判兜底)
@@ -219,6 +230,69 @@ def skip_if_exp_low(sc: kit.Screen, rnd: int = 0) -> int | None:
     return REFINE_SKIP
 
 
+def exp_no_pick(sc: kit.Screen, img=None) -> bool:
+    """「尚未选择经验材料，无法进行快速进阶，请先选择足够的经验材料。」弹窗在场？
+
+    2026-12-13 实跑事故(logs/quickadv_20261213-010841.log): 详情页淡入早期被判成
+    列表页 → 切页签的点击落在详情页黄键「快速进阶」上 → 弹出本框。它盖在详情页上、
+    **没有 X**：用例一直点详情页右上 X 空转，后续用例又把它当「体力购买」弹窗
+    死点 X（同一坐标）→ 整批 code=1 连坐。
+    判据 = 弹窗两行固定文案 qa_nopick（真帧正验 1.000 / 141 张夹具帧 ≤0.75 不命）。
+    """
+    if img is not None:
+        t = _tpl("qa_nopick")
+        if t is None:
+            return False
+        return _bot.match_adaptive(img, t, TH_NOPICK) is not None
+    return _find(sc, "qa_nopick", TH_NOPICK) is not None
+
+
+def dismiss_exp_no_pick(sc: kit.Screen, *, note: str = "") -> bool:
+    """关掉「尚未选择经验材料」弹窗 → 回详情页；返回场上已无该弹窗。
+
+    关闭路径(真帧实测): 点蓝「取消进阶」—— 零消耗、不改任何材料选择。
+    ⛔ 不点绿「选择经验」：那会开选料面板、把流程又推进一轮（本行本来就该放弃）。
+    兜底: 蓝键点击被吞（弹窗还在）→ 再走「选择经验」+ 选料面板 X(sweep_close)
+    —— 与「所选经验材料不足」弹窗同一条安全退路（关面板即回详情页）。
+    """
+    for i in range(3):
+        if not exp_no_pick(sc):
+            return True
+        if i == 0:
+            log(f"⚠ 「尚未选择经验材料」弹窗{note} → 点蓝「取消进阶」(零消耗)")
+            sc.shot("nopick" + (f"_{note}" if note else ""), force=True)
+        sc.click_base(*NOPICK_CANCEL, "「取消进阶」(未选料弹窗)")
+        kit.nap(NAP_UI)
+        if not exp_no_pick(sc):
+            log("✅ 「尚未选择经验材料」弹窗已关掉 → 回详情页")
+            return True
+        log(f"⚠ 「取消进阶」没关掉弹窗(第{i + 1}次) → 改走「选择经验」+ 面板 X")
+        sc.click_base(*NOPICK_PICK, "「选择经验」(未选料弹窗·兜底)")
+        kit.nap(NAP_OPEN)
+        _tap(sc, "sweep_close", "X(关「选择材料」面板)", tries=2, wait=NAP_OPEN)
+        kit.nap(NAP_UI)
+        if not exp_no_pick(sc):
+            log("✅ 弹窗已由「选择经验」路径关掉 → 回详情页")
+            return True
+    sc.shot("nopick_stuck", force=True)
+    return False
+
+
+def skip_if_mat_popup(sc: kit.Screen, rnd: int = 0) -> int | None:
+    """「点击没落到预期按钮」时的统一兜底：两种材料相关弹窗都收掉、本行放弃。
+
+    ① 「尚未选择经验材料」(没选料就按了黄键) → 点「取消进阶」
+    ② 「所选经验材料不足」→ 原 skip_if_exp_low（点蓝「选择经验」+ 面板 X）
+    返回 None = 两种都不在场（调用方按原逻辑当错误处理）。
+    """
+    if exp_no_pick(sc):
+        log(f"⚠ 第 {rnd} 轮弹出「尚未选择经验材料」→ 关掉弹窗, 本行收手(继续下一行)")
+        if not dismiss_exp_no_pick(sc, note=f"r{rnd}"):
+            log("✗ 「尚未选择经验材料」弹窗关不掉 → 交给上层留证停手")
+        return REFINE_SKIP
+    return skip_if_exp_low(sc, rnd)
+
+
 def tab_selected(sc, img=None, *, fresh: bool = False) -> int | None:
     """当前选中的页签下标(0 战机 / 1 装甲 / 2 副武器 / 3 僚机)；判不出 → None。
 
@@ -255,7 +329,16 @@ def goto_tab(sc: kit.Screen, tab: str, label: str) -> bool:
       点失败就会在错误页签的列表上继续点装备(2026-10-30 事故的第二个洞)。
     """
     idx = [t[0] for t in TABS].index(tab)
-    if tab_selected(sc) == idx:
+    # ⚠ 2026-12-13: 列表页**必有一个页签是选中态**(白字)。判不出 = 不在列表页
+    #   (典型: 详情页刚淡入被 page() 误判成 LIST) —— 此时点页签的坐标
+    #   x=304/449, y=1299 正好落在详情页黄键「快速进阶」上，会把进阶按下去、
+    #   弹出「尚未选择经验材料」卡死整批用例(见 TH_NOPICK 注释)。
+    #   → 判不出选中态就**一下都不点**，交回 to_list 重判页面。
+    cur = tab_selected(sc)
+    if cur is None:
+        log("页签栏没有选中态(不在列表页?) → 不点, 交回上层重判")
+        return False
+    if cur == idx:
         log(f"页签「{label}」已是选中态 → 不点")
         return True
     for i in range(3):
@@ -1153,13 +1236,13 @@ def refine_row(sc: kit.Screen) -> int:
         # 材料不足弹窗返回 REFINE_SKIP 时, 已完成的轮次(done)不能丢 ——
         # 否则合并成功却在统计里记 0(2026-11-23 实跑: 绿6行合 2 次后经验见底, 日志计 0)。
         if not _tap(sc, "qa_pickexp", "选择经验"):
-            r = skip_if_exp_low(sc, rnd)
+            r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
         if not _tap(sc, "qa_auto", "自动选择"):
-            r = skip_if_exp_low(sc, rnd)
+            r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
         if not _tap(sc, "qa_mok", "确认(选料面板)"):
-            r = skip_if_exp_low(sc, rnd)
+            r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
         # ★ 硬闸门: 消耗金币 != 5538 → **绝不点快速进阶**(2026-11-02 用户口径)。
         #   「快速进阶」是一次打到极限品质, 按一下就把整管经验烧光 —— 实跑事故: 金币
@@ -1173,7 +1256,7 @@ def refine_row(sc: kit.Screen) -> int:
                 return REFINE_SKIP
             log(f"⚠ 第 {rnd} 轮成本不是 5538(告警, GATE_BLOCK=False → 仍会点黄键) → 已留证")
         if not _tap(sc, "qa_go", "快速进阶"):
-            r = skip_if_exp_low(sc, rnd)
+            r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
         # 二次确认弹窗(可能因「今日不再提示」被勾过而不出现) → 只点绿确认, 不碰勾选框
         # ⭐ 2026-10-14 实跑踩坑: 只点**一次** sc.click 会**丢点击** —— 实测点完确认 6s 后
@@ -1191,7 +1274,7 @@ def refine_row(sc: kit.Screen) -> int:
             # 首个空窗才判一次「材料不足」: 它紧跟着黄键出现, 不必每轮都等
             if i == 0:
                 kit.nap(0.8)                 # 弹层入场 <0.6s
-                r = skip_if_exp_low(sc, rnd)
+                r = skip_if_mat_popup(sc, rnd)
                 if r is not None:
                     return r
         # ⚠ 若 5 轮后弹窗仍在 → 下面的 _tap(claim_btn) 会失败并留证(fail_claim)，不硬闯
@@ -1209,8 +1292,10 @@ def refine_row(sc: kit.Screen) -> int:
 def _close_any(sc: kit.Screen) -> bool:
     """把详情/列表/选料面板用 X 关掉(实测 X 从详情页直接回背包)。
 
-    ⚠ 先收「材料不足」弹窗: 它盖在详情页上且没 X, 直接点 X 是点不动的。
+    ⚠ 先收两种盖在详情页上、没 X 的材料弹窗（「未选料」/「材料不足」）:
+    它们盖在详情页上且没 X, 直接点 X 是点不动的。
     """
+    dismiss_exp_no_pick(sc, note="close")
     dismiss_exp_low(sc, note="close")
     return _tap(sc, "sweep_close", "X关闭", tries=2, wait=NAP_OPEN)
 
@@ -1251,6 +1336,12 @@ def to_list(sc: kit.Screen, tab: str, label: str) -> bool:
         log(f"当前页面: {p}")
         if p == LIST:
             # ⚠ 必须复验选中态(见 goto_tab): 切不过去就停手, 绝不在别的页签上继续跑
+            if tab_selected(sc) is None:
+                # 2026-12-13: 详情页淡入早期会被判成 LIST —— 这时点页签会误按黄键
+                # 「快速进阶」(x=304/449, y=1299 与黄键同带) → 弹「尚未选择经验材料」
+                log("判成列表页但页签栏无选中态(可能详情页淡入误判) → 等一拍重判")
+                kit.nap(0.7)
+                continue
             return goto_tab(sc, tab, label)
         if p == BAG:
             if not _tap(sc, "qa_entry", "快速进阶入口", th=TH_ENTRY):

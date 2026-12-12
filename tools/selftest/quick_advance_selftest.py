@@ -65,6 +65,9 @@ G2 = "_ts_qa_ghost"                 # 「假数量」序列: 清槽报 5 件, �
 EXPLOW = "_qa_s19_explow.png"       # 真帧(843x1507, 2026-10-31): 「所选经验材料不足」弹窗
 C_EXPLOW_PICK = (280, 906)          # 弹窗蓝「选择经验」
 C_EXPLOW_SWEEP = (630, 906)         # 弹窗绿「快速扫荡」—— ⛔ 绝不能点(花扫荡资源)
+NOPICK = "_qa_s20_nopick.png"       # 真帧(845x1521, 2026-12-13 事故): 快速进阶详情页上的
+#   「尚未选择经验材料，无法进行快速进阶，请先选择足够的经验材料。」弹窗 ——
+#   没有 X；旧清障把它当「体力购买」弹窗死点 X，后面 7 条用例全 code=1 连坐。
 GATE_NEG = "_qa_gate_43966.png"     # 真帧(816x1507, 2026-11-02 事故): 消耗金币 **43966**
 #   当时闸门只告警 → 照样点了黄键 → 经验被一次性烧光(用户报的 bug)。
 #   ⚠ 独立命名(拷自当时留证 _quickadv_cost_mismatch_1.png): 留证名会被下次实跑重写。
@@ -328,6 +331,55 @@ def case_exp_low(rp):
                   f"点击={pts1} 误点快速扫荡={bad}(期望空)")
 
 
+def case_no_pick(rp):
+    """⑭ 2026-12-13「尚未选择经验材料」弹窗: 认出 → 点「取消进阶」关掉 → 放弃本行。
+
+    事故链(logs/quickadv_20261213-010841.log): 详情页淡入早期被判成列表页 →
+    切页签的点击落在详情页黄键「快速进阶」上 → 弹本框(没有 X) → 用例连点详情页 X
+    20 次；紧跟的 star/endless/act/rw/cr/cs2 又把它当「体力购买」弹窗死点 X → 整批挂。
+    断言:
+      ① 弹窗帧判 True；② 把弹窗区抹成详情页底色后判 False；
+      ③ 关闭只点蓝「取消进阶」(基准 (281,903))，**绝不点**绿「选择经验」(592,902)；
+      ④ skip_if_mat_popup 返回 REFINE_SKIP(本行放弃、继续下一行, 不是报错)；
+      ⑤ kit 层不再把它当「体力购买」弹窗(旧行为: 死点遮住的 X)。
+    """
+    from wb import kit as _kit
+
+    img = rp.imgs[0]
+    clean = img.copy()
+    strip = img[560:600, 80:760]                 # 弹窗上方的详情页暗底一条
+    for y in range(580, 990, 40):
+        clean[y:y + 40, 60:790] = cv2.resize(strip, (730, 40))
+
+    hit_dlg = qa.exp_no_pick(_MiniSc([img]))
+    hit_clean = qa.exp_no_pick(_MiniSc([clean]))
+    sc1 = _MiniSc([img, clean])
+    closed = qa.dismiss_exp_no_pick(sc1, note="ut")
+    sc2 = _MiniSc([img, clean])
+    skip = qa.skip_if_mat_popup(sc2, 1)
+
+    def near(pts, c, tol=40):
+        return [p for p in pts if abs(p[0] - c[0]) <= tol and abs(p[1] - c[1]) <= tol]
+
+    pts1, pts2 = sc1.taps, sc2.taps
+    bad = near(pts1, qa.NOPICK_PICK, 60) + near(pts2, qa.NOPICK_PICK, 60)
+    good_pt = near(pts1, qa.NOPICK_CANCEL, 20)
+
+    # ⑤ kit 层: 弹窗帧上不应判成「体力购买」；close_nopick_popup 应点「取消进阶」
+    sc3 = _MiniSc([img])
+    stamina = _kit.stamina_popup_open(sc3)
+    treated = _kit.close_nopick_popup(sc3)
+
+    ok = (hit_dlg and not hit_clean and closed and skip == qa.REFINE_SKIP
+          and not bad and bool(good_pt) and len(pts1) == 1 and len(pts2) == 1
+          and stamina is False and treated)
+    return ok, (f"弹窗帧判={hit_dlg}(期望 True) 关掉后判={hit_clean}(期望 False) "
+                f"关闭成功={closed} skip={skip}(期望 {qa.REFINE_SKIP}) "
+                f"点击={pts1} 取消进阶命中={good_pt}(期望 1 次) "
+                f"误点选择经验={bad}(期望空) | kit: 体力弹窗判={stamina}(期望 False) "
+                f"处理未选料={treated}(期望 True)")
+
+
 class _Still:
     """单帧假 Screen: cost_ok 只要 grab(); base_quality 还要 roi(基准坐标→帧)。"""
 
@@ -428,6 +480,8 @@ class _MiniSc:
     ⚠ 模板走生产 qa._find → sc.find/look, 所以这里必须实现 look 且语义与
       kit.Screen.look 一致(返回 {name: hit|None})。
     """
+
+    dry = False        # kit.close_nopick_popup 会读它（自检按实跑口径：真点）
 
     def __init__(self, imgs):
         self.imgs = imgs
@@ -607,6 +661,7 @@ def main() -> int:
     # 不依赖「整轮帧组」的场景: 只吃 EXPLOW 一帧(缺帧则本场景 SKIP, 其余照跑)
     scenes = [
         ("材料不足弹窗 → 关掉、本行放弃(2026-10-31)", [EXPLOW], case_exp_low),
+        ("未选料弹窗 → 取消进阶关掉、本行放弃(2026-12-13)", [NOPICK], case_no_pick),
         ("成本闸门(金币≠5538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
     ]
     if not ok_fix:

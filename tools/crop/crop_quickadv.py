@@ -57,6 +57,7 @@ MAT = "_qa_s9_exp.png"          # 选料面板「选择材料」(自动选择/�
 DLG = "_qa_s12_done.png"        # 二次确认弹窗 (取消/确认)
 RES = "_qa_s13_result.png"      # 「恭喜获得」结果页 (领取)
 EXPLOW = "_qa_s19_explow.png"   # 「所选经验材料不足」弹窗 (选择经验 / 快速扫荡)
+NOPICK = "_qa_s20_nopick.png"   # 「尚未选择经验材料」弹窗 (取消进阶 / 选择经验), 845x1521
 
 # (x, y, w, h) —— 814x1507 实测帧坐标
 ENTRY = (378, 1283, 128, 58)    # 「快速进阶」绿键
@@ -82,6 +83,8 @@ CONFIRM = (462, 866, 231, 72)   # 二次确认弹窗「确认」绿键
 EXPLOW_REF = (843, 1507)
 EXPLOW_TEXT = (196, 682, 478, 34)    # 「所选经验材料不足，无法快速进阶」(蓝色字块)
 EXPLOW_PICK = (164, 872, 232, 68)    # 弹窗内蓝色「选择经验」键(点它 → 开「选择材料」面板)
+NOPICK_REF = (845, 1521)
+NOPICK_TEXT = (180, 710, 613, 90)    # 「尚未选择经验材料，无法进行快速进阶，请先选择足够的经验材料。」两行文案
 
 # 跨页核验: (模板, 帧, 说明, 期望命中[, 负样本上限])
 CROSS = [
@@ -114,6 +117,10 @@ CROSS = [
     ("qa_explow_pick", MAT, "选料面板不该有材料不足蓝键", False),
     ("qa_explow", DLG, "二次确认弹窗不该有材料不足文案", False),
     ("qa_explow_pick", RES, "结果页不该有材料不足蓝键", False),
+    ("qa_nopick", NOPICK, "未选料弹窗标志(必须命中)", True),
+    ("qa_nopick", DETAIL, "详情页不该有未选料弹窗文案", False),
+    ("qa_nopick", LIST, "列表页不该有未选料弹窗文案", False),
+    ("qa_nopick", EXPLOW, "材料不足弹窗不该命中未选料文案", False),
 ]
 NEG_LIMIT = 0.70
 
@@ -182,6 +189,13 @@ def main() -> int:
          "qa_explow_pick": (*EXPLOW_PICK, "材料不足弹窗「选择经验」蓝键")},
         tag="quickadv_explow", shot=EXPLOW, ref_size=EXPLOW_REF,
         reuse=["sweep_close"],
+    )
+    # 2026-12-13: 未选料弹窗(详情页「尚未选择经验材料，无法进行快速进阶」)文案模板。
+    # ⚠ run_crop 会**先落盘再 assert live 窗口** —— 缺其它历史夹具时本项排在最后即可，
+    #   别挪到开头(否则一跑就先把上面的模板覆盖一遍)。
+    weak += run_crop(
+        {"qa_nopick": (*NOPICK_TEXT, "未选料弹窗文案「尚未选择经验材料，无法进行快速进阶」")},
+        tag="quickadv_nopick", shot=NOPICK, ref_size=NOPICK_REF,
     )
     bad = cross_check()
     print(f"=== 薄弱模板 {weak} / 跨页核验失败 {bad} ===")
