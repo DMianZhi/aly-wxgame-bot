@@ -270,7 +270,10 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     if not setup(sc, stars):
         log("无法进入/摆好快速扫荡面板，退出")
         return False
-    sc.shot("panel")                        # 夹具: 面板态
+    # ⚠ 留证名不能叫 `panel`: 会写出 _cs_panel.png —— 正好和**自检夹具同名**，
+    #   实跑一次就把 165/120 的真值帧覆盖成当场画面（自检随即「识别退化」假 FAIL）。
+    #   见 registry 里 clear_stamina 的「夹具守恒」条。
+    sc.shot("panel_state")                  # 留证: 面板态
 
     ok, reason = 0, "max_rounds"
     for i in range(1, rounds + 1):
@@ -286,14 +289,19 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             break
         ok += 1
         remain -= cost
-        # 校验: 读数应等于推算（推算是主判据, 读数用来发现字模/链路异常）
-        chk = read_stamina(sc, tries=1)
+        # ⭐ 2026-12-12: 回读为准（旧版反过来「以推算为准」，代价是连错 4 轮）。
+        #   cs2_20261212 实跑: 每轮「消耗认不出 → 按 15 保守处理」，实际每轮只掉 ~12.5 →
+        #   推算 95/65/50/35 一路低于真实值，第 8 轮推算 20 就判「已达目标」收工，
+        #   而画面上还剩 40（留证 _cs2_clear_stamina_final.png 就是 40/120）——
+        #   报成功但根本没清到 10~20。现在回读成功就以回读为准，推算只用来挑行。
+        chk = read_stamina(sc, tries=3, gap=0.7)
         if chk is None:
-            log(f"第 {i} 轮后回读失败 → 以推算为准: 剩余 {remain}")
-        elif chk["cur"] != remain:
-            log(f"⚠ 回读 {chk['cur']} ≠ 推算 {remain} → 以推算为准（字模可能缺字形）")
+            log(f"第 {i} 轮后回读失败（3 次）→ 按推算 {remain} 继续，但**不会据此判成功**")
         else:
-            log(f"第 {i} 轮后: 剩余 {remain}（回读一致）")
+            if chk["cur"] != remain:
+                log(f"⚠ 回读 {chk['cur']} ≠ 推算 {remain} → 以回读为准（推算只是挑行用的保守估计）")
+            remain = chk["cur"]
+            log(f"第 {i} 轮后: 剩余 {remain}（回读）")
         if remain < TARGET_LO:
             log(f"⚠ 剩余 {remain} 已低于 {TARGET_LO}（本轮消耗 {cost}，无法再细分）")
             reason = "overshoot"
@@ -304,11 +312,20 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         kit.nap(0.4)
 
     log(f"完成: 扫荡 {ok} 轮，剩余 {remain} 点，停止原因={reason}")
+    # 收尾: 面板还开着（压暗不影响读数），再确认一次；读不到就不判成功
+    fin = read_stamina(sc, tries=3, gap=0.7)
+    if fin is not None:
+        if fin["cur"] != remain:
+            log(f"收尾回读 {fin['cur']} ≠ 记录 {remain} → 以收尾回读为准")
+        remain = fin["cur"]
     sc.shot("clear_stamina_final")
     sw.close_panel(sc)                      # 面板不关掉，goto_home 够不到返回箭头
     if not args.no_back:
         kit.goto_home(sc)
 
+    if fin is None:
+        log("⚠ 收尾回读失败 → 无法确认剩余体力，不判成功（下轮重跑即可）")
+        return False
     if TARGET_LO <= remain < TARGET_HI:
         log(f"已达目标：剩余 {remain} 点（{TARGET_LO}~{TARGET_HI - 1}）")
         return True

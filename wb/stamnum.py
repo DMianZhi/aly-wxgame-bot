@@ -127,41 +127,79 @@ def _trim(b: np.ndarray) -> np.ndarray:
     return b[ys[0]:ys[-1] + 1, :] if len(ys) else b
 
 
-def _split_wide(blocks: list[np.ndarray], ratio: float = 1.55) -> list[np.ndarray]:
-    """把「两个字符粘在一起」的过宽块拆开。
+def _split_wide(blocks: list[np.ndarray], ratio: float = 1.55,
+                med: float | None = None, depth: int = 0) -> list[np.ndarray]:
+    """把「两个字符粘在一起」的过宽块拆开（可递归：40/120 里 4|0 与 0|/ 会同时粘）。
 
     ⚠ 2026-12-06 实测: 「180/120」里 0 与 / 会粘成一块（宽 23，正常 13~14），
       导致整行读不出（斜杠被当成块内噪点）。按字符宽度中位数判断过宽，
       再在「0.75*字宽 ~ 块宽-0.6*字宽」区间找投影谷切开。
+    ⚠ 2026-12-12 实测（cs_20261212-035120）: 「40/120」**同时**粘了两处 —— 4|0 的谷
+      只有 3 个像素（GAP_COL=2 断不开），0|/ 的谷也浅。旧版只切一刀、且切点区间
+      被右偏到 55% 之后（为了不把 0 切成两半），4|0 那种靠左的谷永远找不到 →
+      整行 None → clear_stamina 直接「读不到顶部体力数值」code=1。
+      → ① 先按右偏区间找谷（斜杠粘连的老场景）；
+        ② 不行再在全块范围找最低谷（数字粘连，谷可能靠左）；
+        ③ 切出来的两半**递归**再切（一处粘连常常不是唯一一处）。
     """
     if not blocks:
         return blocks
-    widths = [b.shape[1] for b in blocks]
-    med = float(np.median(widths))
+    if med is None:
+        med = float(np.median([b.shape[1] for b in blocks]))
     out: list[np.ndarray] = []
     for b in blocks:
         w = b.shape[1]
-        if w <= med * ratio or w < 16:
+        parts = _cut_block(b, med) if (w > med * ratio and w >= 16) else None
+        if parts is None:
             out.append(b)
-            continue
-        cols = (b > 0).sum(axis=0)
-        # ⚠ 2026-12-06 实测: 「0/」粘连块里 0 内部的投影谷(值3)与 0|/ 交界的谷(值3)一样深,
-        #   从左边找最小值会切在 0 中间 → 把 0 切成两半。粘连块几乎都是「数字 + 斜杠」,
-        #   斜杠在右侧 → 切点区间压到靠右（>=55% 块宽、右侧留 0.45 字宽）。
-        lo = max(int(med * 0.75), int(w * 0.55))
-        hi = max(lo + 1, w - int(med * 0.45))
-        seg = cols[lo:hi]
-        if len(seg) == 0:
-            out.append(b)
-            continue
-        idx = lo + int(np.argmin(seg))
-        if cols[idx] <= max(2.0, med * 0.5):
-            left, right = _trim(b[:, :idx]), _trim(b[:, idx:])
-            if left.shape[1] >= MIN_SEG and right.shape[1] >= MIN_SEG:
-                out.extend([left, right])
-                continue
-        out.append(b)
+        elif depth < 3:
+            out.extend(_split_wide(parts, ratio, med, depth + 1))
+        else:
+            out.extend(parts)
     return out
+
+
+def _cut_block(b: np.ndarray, med: float) -> list[np.ndarray] | None:
+    """在一块过宽的字形里找一个「投影谷」当切点；切不动返回 None。
+
+    ⚠ 2026-12-12 实测（cs_20261212-035120「40/120」整行读不出 → clear_stamina code=1）:
+      旧版只切一刀、且把切点区间右偏到 55% 之后（2026-12-06 为了不把 0 切两半）——
+      但「40/」是**两处**粘连: 0|/ 的谷在 30 列、4|0 的谷在 13 列，右偏区间只看得见
+      30 那一处，切完剩个 30 宽的「40」没人管 → 整行 None。
+      → 改成: 全块范围找**最低谷**（并列时取最右，0 内壁与 0|/ 交界一样深时切交界），
+        切完的两半**递归**再切（见 _split_wide）。切点在间隙里，不靠识别分数兜底，
+        避免把单个数字切成两半后拼出一个能过阈值的假数字。
+    """
+    cols = (b > 0).sum(axis=0)
+    w = len(cols)
+    if w < 2 * MIN_SEG:
+        return None
+    inner = cols[MIN_SEG:w - MIN_SEG]
+    if len(inner) == 0:
+        return None
+    low = int(inner.min())
+    if low > max(3.0, med * 0.45):
+        return None
+    tied = np.where(inner == low)[0]
+    idx = MIN_SEG + int(tied[-1])          # 并列 → 取最右（0 内壁 vs 0|/ 交界）
+    return _mk(b, idx, med)
+
+
+def _trim_h(b: np.ndarray) -> np.ndarray:
+    """去掉左右空列（切点落在字符间隙里时会带进 2~3 列空白，宽度一虚高就认不准）。"""
+    xs = np.where((b > 0).any(axis=0))[0]
+    return b[:, xs[0]:xs[-1] + 1] if len(xs) else b
+
+
+def _mk(b: np.ndarray, idx: int, med: float) -> list[np.ndarray] | None:
+    """按 idx 切，切歪了（某半明显不是单个字符）返回 None。"""
+    left, right = _trim_h(_trim(b[:, :idx])), _trim_h(_trim(b[:, idx:]))
+    if left.shape[1] < MIN_SEG or right.shape[1] < MIN_SEG:
+        return None
+    # 只挡住「切得离谱」的情况；宽的那半交给递归继续切（40/ = 40 + / = 4 + 0 + /）
+    if left.shape[1] > med * 2.6 or right.shape[1] > med * 2.6:
+        return None
+    return [left, right]
 
 
 def norm(block: np.ndarray) -> np.ndarray:
@@ -254,11 +292,17 @@ def _selftest() -> int:
         ("_cs_stam195.png", 195, 120),
         ("_cs_stam180.png", 180, 120),        # 8 字形
         ("_cs_stam165.png", 165, 120),        # 6 字形
+        ("_cs_stam40.png", 40, 120),          # 2026-12-12: 4|0 与 0|/ **同时**粘连
     ]
-    shots = ROOT / "shots"
+    # ⚠ 2026-12-12: 这几个文件名与**实跑留证**同名（shot 标签 `panel` /
+    #   `flash_dialog_pegasus`），跑一次真机就会把 shots/ 里的那份覆盖掉 ——
+    #   自检于是拿着一张全新画面去比旧期望值（实测读到 123/278，被当成识别退化）。
+    #   → 先在 fixtures/（入库的稳定副本）里找，找不到才回退 shots/。
     ok = 0
     for name, cur, cap in cases:
-        p = shots / name
+        p = ROOT / "fixtures" / name
+        if not p.exists():
+            p = ROOT / "shots" / name
         if not p.exists():
             print(f"[SKIP] {name} 缺帧")
             continue

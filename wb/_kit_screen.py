@@ -59,6 +59,7 @@ class Screen:
         self.clicks: list[tuple[str, int, int]] = []    # 实跑记录
         self._frame = None           # 帧缓存（见 grab）
         self._frame_t = 0.0
+        self._frame_seq = 0          # 帧序号: 每取到**一张新图**就 +1（负缓存的 key，见 look）
         open_case_log(prefix)        # ⚠ 自动落盘 logs/<prefix>_<ts>.log（见 open_case_log）
         if _LOG_PATH is not None:    # 告知路径，方便跑完直接找文件
             log(f"日志落盘 → {_LOG_PATH}")
@@ -99,12 +100,14 @@ class Screen:
         ttl = FRAME_TTL if ttl is None else ttl
         self._tick()
         if self.dry or fresh or ttl <= 0:
+            self._frame_seq += 1
             return _bot.grab_window(self.rect)
         t = _c.time.monotonic()
         if self._frame is not None and t - self._frame_t < ttl:
             return self._frame
         img = _bot.grab_window(self.rect)
         self._frame, self._frame_t = img, t
+        self._frame_seq += 1
         return img
 
     def _invalidate(self) -> None:
@@ -128,7 +131,14 @@ class Screen:
         """
         img = self.grab(fresh=fresh)
         floor = self.th if th is None else th
-        key = (id(img), floor)      # 真机每次截屏都是新 ndarray → id 变即换帧
+        # ⚠ 2026-12-12 修: key 原来用 `id(img)` —— 生产里帧数组 `look` 一返回就被释放，
+        #   下一张同尺寸 ndarray 极可能拿到**同一个内存地址** → id 不变 → 上一帧记下的
+        #   「未命中」被套到新帧上，模板明明在屏上也永远返回 None。
+        #   已用「转场帧(全黑) + 好友页真帧」两帧序列复现: 第一帧判层把 fr_onekey 记进负缓存,
+        #   第二帧是同一地址的新数组 → find 直接返回 None；而 friend_20261212 正是
+        #   判层刚过就报「找不到一键收赠键」，同一秒的留证帧上按钮 0.99。
+        #   → 改用单调帧序号(只在 grab 拿到新图时 +1)，与对象地址无关。
+        key = (self._frame_seq, floor)
         if key != self._miss_key:      # 换帧 → 清空负缓存
             self._miss_key, self._miss = key, set()
         out: dict = {}

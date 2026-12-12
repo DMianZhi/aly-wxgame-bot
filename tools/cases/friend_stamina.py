@@ -45,6 +45,7 @@ POP_WAIT = 6.0       # 点完等回礼弹窗的最长秒数（实测 1.2s 内出
 BACK_WAIT = 8.0      # 点确认/返回后等页面稳定的最长秒数
 ENTER_WAIT = 3.0     # 点小人 icon 后等好友页出现的最长秒数（转场比 1.1s 慢时会吞帧）
 CLICK_TRIES = 3      # 丢点击重试上限（重试前必查角标，不会重复白点）
+KEY_WAIT = 4.0       # 等「一键收赠」/「返回」按钮画出来的最长秒数（见 onekey 2026-12-12）
 
 HOME, FRIEND, GIFT, UNKNOWN = "HOME", "FRIEND", "GIFT", "?"
 
@@ -173,7 +174,11 @@ def onekey(sc: kit.Screen) -> tuple[bool, str]:
       noluck  = 连点 CLICK_TRIES 次都没弹窗且角标一直在（异常，非次数问题）
     """
     for attempt in range(1, CLICK_TRIES + 1):
-        b = sc.find("fr_onekey", TH_BTN)
+        # ⚠ 2026-12-12 (friend_20261212-033625): 判层在**转场帧**上就认出了好友页
+        #   （fr_counter 先出现，底部的「一键收赠」还在淡入），旧版拿这一拍的
+        #   find() 结果定生死 → 「找不到一键收赠键」直接 code=1，而同一秒的留证帧上
+        #   按钮 0.99 清清楚楚。→ 改成轮询等它画出来再判。
+        b = sc.wait("fr_onekey", KEY_WAIT, th=TH_BTN)
         if b is None:
             return False, "找不到一键收赠键(fr_onekey)"
         where = "" if attempt == 1 else f"(第 {attempt} 次)"
@@ -202,7 +207,7 @@ def back_home(sc: kit.Screen) -> bool:
             if not dismiss_gift(sc):
                 return False
         elif st == FRIEND:
-            b = sc.find("wc_res_back", TH_BACK)
+            b = sc.wait("wc_res_back", KEY_WAIT, th=TH_BACK)   # 同上: 淡入期别急着判死
             if b is None:
                 log("好友页找不到「返回」键")
                 sc.shot("fail_back")
@@ -259,7 +264,8 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
             log("  今日已无待收（静默无效）→ 视为已完成")
             break
         log(f"  异常停止: {why}")
-        sc.shot(f"fail_{why}")
+        # ⚠ 文件名别带中文: Windows 下按 GBK 解码 UTF-8 会写出 `_friend_fail_鎵句...png`
+        sc.shot("fail_onekey")
         if why in ("stuck_after_gift", "gift_btn"):
             back_home(sc)
             return False
