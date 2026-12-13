@@ -27,7 +27,7 @@ from rich.console import Console
 from rich.live import Live
 from rich.prompt import Confirm
 
-from wb import registry
+from wb import nextup, registry
 from wb.cfg import SHOTS_DIR
 from wbtui import forensics
 from wbtui import run as runner
@@ -128,15 +128,73 @@ def _ask_mode(console: Console, n: int) -> list[str] | None:
     return []
 
 
+def _entry_name(e) -> str:
+    """条目名（registry.Entry 有 name；自检里的假条目可能只有 title）。"""
+    return getattr(e, "name", None) or e.title
+
+def _try_jump_endless(console: Console, queue_: list, at: int, ran: set[str],
+                      started: float) -> bool:
+    """处理「插队」请求：把「无尽模式-世界竞赛」插到队列的 at 位（当前用例的后面）。
+
+    请求由用例侧写（kit 遇到「无尽挑战赛」弹窗就参加，见 wb/nextup.py）。
+    返回是否真的插了一条。
+
+    三道保险:
+      ① 只认本批开始之后写的请求（stale 请求不得触发）；读一次就消费掉
+      ② 本批已跑过 endless_world → 不再插（一盘 💎20，重复跑只是烧钱）
+      ③ 它若本来排在后面 → 先摘掉再插，真正「提前」而不是拷一份
+    """
+    req = nextup.read()
+    if req is None:
+        return False
+    nextup.clear()
+    try:
+        ts = float(req.get("ts") or 0)
+    except (TypeError, ValueError):
+        ts = 0.0
+    if ts <= started:
+        forensics.note(f"插队请求已过期(ts={ts:.0f} <= 本批起点) → 忽略")
+        return False
+    if req.get("case") != "endless_world":
+        return False
+    if "endless_world" in ran:
+        console.print("[dim]⚡ 收到插队请求，但本批已跑过「无尽模式-世界竞赛」→ 不再重复烧 💎[/]")
+        forensics.note("插队请求被跳过: 本批已跑过 endless_world")
+        return False
+    try:
+        ent = registry.entry("endless_world")
+    except KeyError:
+        forensics.note("插队失败: 注册表里没有 endless_world")
+        return False
+    for k in range(at, len(queue_)):
+        if _entry_name(queue_[k]) == ent.name:
+            queue_.pop(k)
+            break
+    queue_.insert(at, ent)
+    console.print("[bold yellow]⚡ 插队 → 无尽模式-世界竞赛[/]"
+                  "（用例跑到了「无尽挑战赛」弹窗，已当场参加）")
+    forensics.note("插队: 无尽模式-世界竞赛 提到当前位置")
+    return True
+
 def _run_batch(console: Console, entries, *, dry: bool) -> None:
     """按顺序跑一批用例（子进程 + 实时日志），结束后出汇总面板。
 
     dry 由调用方决定（交互在 _ask_mode）；Ctrl+C 停当前用例后询问是否继续队列。
+
+    队列是**可变**的（2026-12-13「插队」）：每条用例跑完后读一次 wb/nextup.py 的请求，
+    有「无尽挑战赛已参加」就把「无尽模式-世界竞赛」提到下一位先跑。
     """
     argv = ["--dry"] if dry else []
-    total = len(entries)
+    queue_ = list(entries)
+    started = time.time()            # 只认本批开始后的插队请求
+    ran: set[str] = set()
     results: list[dict] = []
-    for n, e in enumerate(entries, 1):
+    n = 0
+    i = 0
+    while i < len(queue_):              # 可变队列：插队会在循环中插入新条目
+        e = queue_[i]
+        n += 1
+        total = len(queue_)
         # ⭐ 用例间隔(2026-10-22): 上一条刚点完「返回」/刚结束，游戏还在入场动画里
         #   会吞掉下一条的第一下点击（留证截图里游戏停在原页）。用例内部另有
         #   kit.settle() 等画面静下来，这里先给一个固定缓冲，两者互补。
@@ -150,6 +208,7 @@ def _run_batch(console: Console, entries, *, dry: bool) -> None:
         forensics.note(f"[{n}/{total}] 结束 · {e.title} · code={res.get('code') if res else rc}"
                        f" · 中断={interrupted} · 日志 {len(logs)} 行")
         results.append({
+            "case": res.get("case") if res else _entry_name(e),
             "title": e.title,
             "ok": bool(res and res.get("ok")) and not interrupted,
             "code": res.get("code") if res else rc,
@@ -157,6 +216,7 @@ def _run_batch(console: Console, entries, *, dry: bool) -> None:
             "dry": dry or bool(res and res.get("dry")),
             "interrupted": interrupted,
         })
+        ran.add(_entry_name(e))
         console.print(view.result_panel(res, rc=rc, stderr_tail=logs))
         if results[-1]["code"] == 5:
             # ⭐ 2026-10-14 急停(鼠标甩到屏幕角落): 鼠标停在角落期间**每次点击都立即抛**
@@ -168,6 +228,10 @@ def _run_batch(console: Console, entries, *, dry: bool) -> None:
             console.print("[yellow]（本次被手动中断）[/]")
             if not Confirm.ask("继续队列剩下的用例？", default=True, console=console):
                 break
+        # ⚡ 插队(2026-12-13): 本条跑完 → 看用例侧有没有报「已参加无尽挑战赛」，
+        #   有就把「无尽模式-世界竞赛」提到下一位（下一条就是它）。
+        i += 1
+        _try_jump_endless(console, queue_, i, ran, started)
     console.print(view.summary_table(results))
 
 

@@ -12,6 +12,9 @@
     ③ 日志面板只保留尾部 N 行（长用例不会把屏幕撑爆）
     ④ stdout 解析容错：有噪声也取到那行 JSON；纯噪声 → None
     ⑤ 端到端：run_console 跑假用例 → 实时日志非空、结果 dict 完整、退出码 0
+    ⑥~⑩ 多选渲染 / 汇总面板 / 批量顺序执行 / 渲染层炸了不带走 TUI / TUI 自证
+    ⑪ 插队: 预写一条 wb/nextup.py 请求（把 registry.entry 换成假脚本）
+       → 执行顺序 A → 无尽模式-世界竞赛 → B，且请求被消费（2026-12-13）
 
 用法:
     uv run python tools/selftest/wbtui_selftest.py
@@ -29,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from rich.console import Console  # noqa: E402
 
-from wb import registry, selftest_kit as st  # noqa: E402
+from wb import nextup, registry, selftest_kit as st  # noqa: E402
 from wbtui import forensics  # noqa: E402
 from wbtui import run as wrun  # noqa: E402
 from wbtui import view  # noqa: E402
@@ -48,6 +51,53 @@ print('{"case":"fake","title":"假用例","ok":true,"code":0,"dry":false,'
       '"dur":0.1,"shots":["x.png"],"steps":[{"t":"a","ok":true}],"error":null}')
 '''
 
+
+def case_jump_endless(_rp):
+    """⑪ 插队: 用例报告「已参加无尽挑战赛」→ 无尽模式-世界竞赛提前到下一位。
+
+    不用真用例（会去碰游戏）: 把 registry.entry("endless_world") 换成一个假脚本，
+    并在开跑前预先写一条 ts 在未来一点的请求（模拟「第 1 条用例跑到了弹窗」）。
+    验: 执行顺序 A → 无尽模式-世界竞赛 → B；插队提示在场；请求已消费。
+    """
+    from types import SimpleNamespace
+    paths = {}
+    for tag in ("A", "B", "EW"):
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False,
+                                         encoding="utf-8") as f:
+            f.write(FAKE_CASE)
+            paths[tag] = f.name
+    entries = [SimpleNamespace(repo=paths["A"], title="假用例A", name="fake_a"),
+               SimpleNamespace(repo=paths["B"], title="假用例B", name="fake_b")]
+    fake_ew = SimpleNamespace(repo=paths["EW"], title="无尽模式-世界竞赛", name="endless_world")
+    state = Path(tempfile.mkdtemp(prefix="wxnextup_ui_"))
+    console = Console(record=True, width=160, force_terminal=False, no_color=True)
+    orig_entry = registry.entry
+    try:
+        registry.entry = lambda name: fake_ew if name == "endless_world" else orig_entry(name)
+        nextup.use_state_dir(state)
+        nextup.request("endless_world", day="2099-01-01", by="fake_a")
+        payload = nextup.read() or {}
+        payload["ts"] = time.time() + 30          # 必在未来 → 一定会被本批认领
+        (state / nextup.WANT).write_text(json.dumps(payload), encoding="utf-8")
+        m = __import__("wbtui.__main__", fromlist=["_run_batch"])
+        m._run_batch(console, entries, dry=True)
+    finally:
+        registry.entry = orig_entry
+        nextup.use_state_dir(None)
+        for p in paths.values():
+            Path(p).unlink(missing_ok=True)
+    txt = console.export_text()
+    probs = []
+    for want in ("假用例A", "无尽模式-世界竞赛", "假用例B", "插队", "完成 3/3"):
+        if want not in txt:
+            probs.append(f"缺 {want!r}")
+    if not ("假用例A" in txt and "无尽模式-世界竞赛" in txt and "假用例B" in txt):
+        probs.append("顺序判断无法进行")
+    elif not (txt.index("假用例A") < txt.index("无尽模式-世界竞赛") < txt.index("假用例B")):
+        probs.append("插队位置不对(应为 A → 无尽 → B)")
+    if nextup.read() is not None:
+        probs.append("请求没被消费")
+    return not probs, ("A → 无尽模式-世界竞赛 → B，请求已消费" if not probs else "; ".join(probs))
 
 def _render(renderable, *, width: int = 120) -> str:
     """把 rich 可渲染对象导出成纯文本（无 TTY、无颜色码），供断言用。"""
@@ -304,6 +354,7 @@ SCENES = [
     ("⑧批量顺序执行(dry)", [], case_run_batch),
     ("⑨渲染层炸了不带走TUI", [], case_render_crash_survives),
     ("⑩TUI 自证: 日志+全栈+留窗", [], case_tui_forensics),
+    ("⑪插队: 无尽模式-世界竞赛提到下一位", [], case_jump_endless),
 ]
 
 if __name__ == "__main__":

@@ -24,11 +24,13 @@ from __future__ import annotations
 import contextlib
 import shutil
 import sys
+import tempfile
 import time as _time
 from pathlib import Path
 
 from . import bot as _bot
 from . import kit as _kit
+from . import nextup as _nextup
 from .cfg import APP_DIR, SHOTS_DIR
 
 FIXTURES_DIR = APP_DIR / "fixtures"   # **入库**的自检真帧（见 tools/maint/sync_fixtures.py）
@@ -259,6 +261,11 @@ def replay(frames: list[str], *, holds: dict[int, float] | None = None):
 
     rp = Replay(frames, holds=holds)
     shim = _ShimTime(_time)
+    # ⚡ 2026-12-13: 插队信箱（wb/nextup.py）的落盘状态也得隔离到临时目录 ——
+    #   「遇到无尽挑战赛就参加」会写「今日已参加」+「插队请求」两份文件；自检绝不能把
+    #   真实状态写脏（写脏后当天实跑会以为已经参加过、批量跑器还会被 stale 请求触发）。
+    _state = Path(tempfile.mkdtemp(prefix="wxnextup_"))
+    _nextup.use_state_dir(_state)
     orig = (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy, _kit._core.time,
             cv2.imwrite, _bot.find_game_window)
     _kit.set_log(False)            # 自检不落盘（否则每份自检都刷一个 logs/*.log）
@@ -281,6 +288,8 @@ def replay(frames: list[str], *, holds: dict[int, float] | None = None):
         (_bot.grab_window, _bot.click_xy, _bot.configure_mouse, _bot.drag_xy,
          _kit._core.time, cv2.imwrite, _bot.find_game_window) = orig
         _kit.set_log(True)
+        _nextup.use_state_dir(None)
+        shutil.rmtree(_state, ignore_errors=True)
 
 
 def scene(name: str, frames: list[str], fn, *, quiet: bool = False,

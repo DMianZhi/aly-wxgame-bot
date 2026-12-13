@@ -42,7 +42,7 @@ def settle(sc: Screen, *, timeout: float = SETTLE_TIMEOUT, min_wait: float = SET
       (动画中间帧、半透明遮罩下 UI 都已画出来)，于是「点了没反应」被记成用例失败；
       手动单跑时用户启动前游戏早已静止，所以**单跑必过、连跑偶挂**。
 
-    顺带先关首页的「无尽限时小组赛」自动弹窗：它半透明盖住首页，阶段标志
+    顺带先处理首页的「无尽挑战赛（无尽限时小组赛）」自动弹窗：它半透明盖住首页，阶段标志
       (stage_btn)掉到 0.5 以下而 nav_home 仍 0.96 → 判层直接变"?"(guild_donate 实测)。
 
     返回是否等到了「连续两帧一致」。等不到(首页视频 banner 一直在动)也不算错，
@@ -58,7 +58,8 @@ def settle(sc: Screen, *, timeout: float = SETTLE_TIMEOUT, min_wait: float = SET
     t0 = now()
     try:
         if dismiss_group_popup(sc):
-            log("起跑前先关掉首页活动弹窗（无尽限时小组赛）")
+            # 2026-12-13: 不再是「关掉」—— 今日未参加就当场参加，并给批量跑器留插队请求
+            log("起跑前处理首页活动弹窗（无尽挑战赛：已参加/已关窗）")
     except Exception as e:                    # 点击护栏/模板异常都不该挡住用例起跑
         log(f"[warn] 起跑关弹窗失败: {type(e).__name__}: {e}")
     prev = None

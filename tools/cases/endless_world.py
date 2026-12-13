@@ -28,6 +28,12 @@
   - 每日保底规则：每天烈火即使 >=3 件也保底买 1 个（全场最低价），
     落盘 shots/.endless_fire.done，同日再跑跳过（口径同 free_turn）。
 
+⭐ 2026-12-13 用户口径（插队）
+  其它用例跑到「无尽挑战赛（无尽限时小组赛）」自动弹窗时**不再关掉**，而是当场点
+  「立即参加」（kit.dismiss_group_popup，参加后关掉弹出的排行榜页），并落一条插队请求
+  （wb/nextup.py）→ 批量跑器（wbtui）在当前用例结束后把**本用例提前到下一位**先跑。
+  同一活动每日只自动参加一次（.endless_join.done）；本用例 activate_group 参加后也写这份状态。
+
 用法
   uv run python tools/cases/endless_world.py [--times 2] [--allow-capped] [--dry] [--no-back]
 
@@ -75,6 +81,7 @@ from wb import bot as _bot                   # noqa: E402
 from wb import digits                        # noqa: E402
 from wb import icount  # noqa: E402,F401  自检要 patch ew.icount.held
 from wb import kit                           # noqa: E402
+from wb import nextup                        # noqa: E402
 from wb.cfg import SHOTS_DIR                 # noqa: E402
 from wb.kit import log                       # noqa: E402
 
@@ -154,6 +161,10 @@ def activate_group(sc: kit.Screen) -> str:
     sc.tap("hs_group", th=TH_KEY, wait=2.6, label="限时小组赛")
     if not sc.tap("grp_join", th=TH_KEY, wait=2.8, label="立即参加"):
         return "fail"
+    # 2026-12-13: 首页「遇到无尽挑战赛就参加」与本用例共用同一份日状态（wb/nextup.py）
+    #   —— 这里参加过之后，当日再遇到那个弹窗只点 X 关掉，不重复占「今日剩余次数」
+    if not sc.dry:
+        nextup.mark_joined(kit.time.strftime("%Y-%m-%d"))
     sc.shot("grp_join")
     sc.tap("grp_x", th=TH_LOOSE, wait=2.2, label="关闭弹层")
     to_home(sc)

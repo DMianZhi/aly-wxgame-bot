@@ -44,7 +44,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 
-from wb import bot as _bot, kit, selftest_kit as st  # noqa: E402
+import time  # noqa: E402
+
+from wb import bot as _bot, kit, nextup, selftest_kit as st  # noqa: E402
 from wb.cfg import SHOTS_DIR, TEMPLATE_PATH  # noqa: E402
 from tools.cases import sweep_stage as sw  # noqa: E402
 
@@ -388,19 +390,69 @@ def case_ad_giveup(rp):
 
 
 def case_popup_block(rp):
-    """⑭ 活动弹窗盖住扫荡面板 → 关掉弹窗后照常进面板（2026-10-25 丢 3 次双倍的根因）。
+    """⑭ 活动弹窗盖住扫荡面板 → 处理弹窗后照常进面板（2026-10-25 丢 3 次双倍的根因）。
 
     帧 0 = 弹窗盖面板（真帧，809x1516）: 面板专属控件全被挡（sweep_btn 0.48 /
-    sweep_to_hero 0.57）→ 必须靠 dismiss_group_popup 点弹窗右上 X；
+    sweep_to_hero 0.57）→ 必须靠 kit.dismiss_group_popup 处理掉这层。
     帧 1 = 面板 → 点击后 panel_here 成立。
+
+    ⚠ 2026-12-13 口径变更: 遇到这个弹窗**不再点右上 X**，而是点【立即参加】（黄键）。
+      所以断言也随之改：首击必须落在【立即参加】(≈602,1363)、且**绝不能**是 X(733,321)；
+      并验两份落盘状态（wb/nextup.py）: 今日已参加 + 插队请求（请求由批量跑器消费）。
+      回放只有两帧，点完就是面板帧 → 没有排行榜页可关，joined 判定靠「弹窗消失」成立。
     """
     sc = _sc()
     ok = sw.open_panel(sc)
-    x_ok = any(abs(x - 733) <= 25 and abs(y - 321) <= 25 for x, y in rp.real_clicks)
-    print(f"  [{'ok  ' if ok else '!!  '}] 关弹窗后进面板={ok}")
-    print(f"  [{'ok  ' if x_ok else '!!  '}] 点击弹窗右上 X: {rp.real_clicks}")
-    return ok and x_ok, f"重进={ok} 点击={rp.real_clicks}(期望含 (733,321) 弹窗 X)"
+    clicks = rp.real_clicks
+    join_ok = bool(clicks) and abs(clicks[0][0] - 602) <= 25 and abs(clicks[0][1] - 1363) <= 25
+    not_x = all(not (abs(x - 733) <= 25 and abs(y - 321) <= 25) for x, y in clicks)
+    req = nextup.read()
+    state_ok = (nextup.joined_today(time.strftime("%Y-%m-%d")) and req is not None
+                and req.get("case") == "endless_world")
+    print(f"  [{'ok  ' if ok else '!!  '}] 处理弹窗后进面板={ok}")
+    print(f"  [{'ok  ' if join_ok else '!!  '}] 首击是「立即参加」: {clicks}")
+    print(f"  [{'ok  ' if not_x else '!!  '}] 没有点右上 X（旧行为）")
+    print(f"  [{'ok  ' if state_ok else '!!  '}] 已参加+插队请求落盘: {req}")
+    good = ok and join_ok and not_x and state_ok
+    return good, (f"重进={ok} 首击={clicks[:1]}(期望≈(602,1363)「立即参加」) "
+                  f"未点X={not_x} 插队请求={bool(req)}")
 
+
+def case_popup_joined_today(rp):
+    """⑮ 今天已自动参加过 → 再遇到只点右上 X，不重复占次数、不再插队。
+
+    与 ⑭ 同一帧，差别只在预置「今日已参加」状态（同一天只自动参加一次）。
+    """
+    day = time.strftime("%Y-%m-%d")
+    nextup.mark_joined(day)
+    sc = _sc()
+    ok = sw.open_panel(sc)
+    clicks = rp.real_clicks
+    x_ok = bool(clicks) and abs(clicks[0][0] - 733) <= 25 and abs(clicks[0][1] - 321) <= 25
+    no_req = nextup.read() is None
+    print(f"  [{'ok  ' if ok else '!!  '}] 进面板={ok}")
+    print(f"  [{'ok  ' if x_ok else '!!  '}] 首击是右上 X: {clicks}")
+    print(f"  [{'ok  ' if no_req else '!!  '}] 没再写插队请求")
+    good = ok and x_ok and no_req
+    return good, f"进面板={ok} 首击={clicks[:1]}(期望≈(733,321) X) 无新请求={no_req}"
+
+def case_popup_join_page(rp):
+    """⑯ 参加后落到小组赛排行榜页 → 用「页标+右上 X」双证据关回去，再进面板。
+
+    帧序: 弹窗 → 排行榜页(_endless_grp_join.png 真帧) → 扫荡面板。
+    验: 首击=立即参加、次击=排行榜页 X（不是弹窗 X，也不误关别的层）、末了能进面板。
+    ⚠ 排行榜帧含其他玩家昵称，按项目口径**不入库**（不在 fixtures/）→ 新克隆会 SKIP。
+    """
+    sc = _sc()
+    ok = sw.open_panel(sc)
+    clicks = rp.real_clicks
+    join_ok = bool(clicks) and abs(clicks[0][0] - 602) <= 25 and abs(clicks[0][1] - 1363) <= 25
+    rank_x = len(clicks) > 1 and abs(clicks[1][0] - 763) <= 30 and abs(clicks[1][1] - 184) <= 30
+    print(f"  [{'ok  ' if ok else '!!  '}] 进面板={ok}")
+    print(f"  [{'ok  ' if join_ok else '!!  '}] 首击「立即参加」: {clicks[:1]}")
+    print(f"  [{'ok  ' if rank_x else '!!  '}] 次击排行榜页 X: {clicks[1:2]}")
+    good = ok and join_ok and rank_x
+    return good, f"进面板={ok} 点击={clicks}(期望 参加→排行榜X)"
 
 SCENES = [
     ("模式识别/切换", [P_HERO, P_NORMAL], case_mode),
@@ -419,7 +471,10 @@ SCENES = [
     ("背包已满 → 清理后重进(桩)", [BAGFULL, P_BTN, P_DOUBLE, AD_DONE, P_NORMAL], case_bagfull),
     ("面板被误关 → 复查重进", [HOME, P_NORMAL], case_panel_lost),
     ("换皮广告被新变体命中", [AD_QWEN], case_ad_newstyle),
-    ("活动弹窗盖面板 → 关弹窗后重进", [POPUP_BLOCK, P_NORMAL], case_popup_block),
+    ("活动弹窗 → 当场参加+插队后重进", [POPUP_BLOCK, P_NORMAL], case_popup_block),
+    ("活动弹窗 → 今日已参加只关 X", [POPUP_BLOCK, P_NORMAL], case_popup_joined_today),
+    ("活动弹窗 → 参加后关排行榜页", [POPUP_BLOCK, "_endless_grp_join.png", P_NORMAL],
+     case_popup_join_page),
     ("广告确认框 → 放弃(不空等)", [AD_GIVEUP_F], case_ad_giveup),
     ("dry 零点击零写盘", [P_NORMAL], case_dry),
     ("并发锁互斥", [P_NORMAL], case_lock),

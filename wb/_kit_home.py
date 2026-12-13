@@ -14,6 +14,7 @@ except Exception:                        # 无 GUI 环境(离线自检/CI) 的�
 
 
 from . import _kit_core as _c
+from . import nextup
 from ._kit_core import *  # noqa: F401,F403  TH/log/nap/now/Result/CaseTimeout 等公共件
 
 # goto_home 收尾时要能自愈「卡在广告页」：只用到 ads 里的两个纯读/点关函数。
@@ -206,7 +207,7 @@ def close_stamina_popup(sc: Screen, *, retries: int = 2, settle: float = 0.7) ->
     return clicked
 
 
-GROUP_POPUP_JOIN = "grp_join"   # 首页常显弹窗「无尽限时小组赛」的「立即参加」
+GROUP_POPUP_JOIN = "grp_join"   # 首页常显弹窗「无尽挑战赛」的「立即参加」（黄键）
 GROUP_POPUP_X = "grp_x"         # 其右上角 X（等同「稍后参与」，不花钱、不消耗次数）
 GROUP_POPUP_LATER = "grp_later" # 其左下「稍后参与」
 
@@ -230,9 +231,23 @@ WK_HYPER_GOTIT = "wk_hyper_gotit"   # 「知道了」黄键（点击目标）
 #   于是 sweep_stage 英雄模式第 3 轮导航失败退场，当天还剩 3 次双倍奖励没用掉。
 #   「稍后参与」是纯渐变蓝钮，跨底色稳定（同一帧 0.97+）→ 三选一的第二个身份证据。
 
+# 2026-12-13 用户口径: 遇到「无尽挑战赛」自动弹窗**不再关掉**，改为当场点「立即参加」
+#   参加掉；当前用例跑完后由批量跑器**插队**先跑这条用例（请求经 wb/nextup.py 落盘交给
+#   父进程，见 wbtui.__main__._try_jump_endless）。
+ENDLESS_CASE = "endless_world"
+# 「立即参加」相对「稍后参与」的固定偏移（845 基准真帧实测 (602,1363)-(230,1365)=372,-2 /
+#   (605,1356)-(236,1358)=369,-2）—— 弹窗盖在扫荡面板上时黄键会被压暗到 0.83~0.86 认不出，
+#   而「稍后参与」是纯渐变蓝钮跨底色稳定 → 用它的命中点 + 偏移兜底定位黄键。
+GROUP_POPUP_JOIN_OFF = (372, -2)
+# 参加成功后游戏跳到的小组赛排行榜页（真帧 shots/_endless_grp_join.png: 页标
+#   grp_rank_title 0.955 + 右上 X 0.962）—— 必须把它关掉，否则调用方（扫荡面板/首页）
+#   被这层盖住，反而变成新的连坐源。
+GROUP_JOIN_PAGE_PROBES = (GROUP_RANK_TITLE, GROUP_RANK_CLAIM, GROUP_POPUP_X,
+                           GROUP_POPUP_JOIN, GROUP_POPUP_LATER, "claim_btn")
 
-def dismiss_group_popup(sc: Screen) -> bool:
-    """关掉首页常显的「无尽限时小组赛」自动弹窗。
+
+def dismiss_group_popup(sc: Screen, *, join: bool = True) -> bool:
+    """首页常显的「无尽挑战赛（无尽限时小组赛）」自动弹窗 → **当场参加**（join=True）。
 
     ⚠ 这不是可选优化：该弹窗会盖住首页标志(stage_btn)与通用返回键，导致
       is_home() 判否 + goto_home() 找不到返回键直接 "停手" —— 2026-10-09 实测
@@ -241,6 +256,14 @@ def dismiss_group_popup(sc: Screen) -> bool:
     「且」不能省：X 是一张通用白 ✕，单看它会误关设置页/详情页。
     ⚠ 2026-10-25：弹窗盖在扫荡面板上时「立即参加」只 0.83 → 加「稍后参与」当第二证据
       （见 GROUP_POPUP_LATER 注释）。
+
+    2026-12-13 用户口径: 以前遇到就点 X（=「稍后参与」，当天参赛次数白扔），现在改成
+      **点「立即参加」**；参加成功后落两份状态（wb/nextup.py）:
+        ① .endless_join.done 记今天的日期 —— 同一活动每日只自动参加一次，之后遇到只关窗
+        ② .endless_next.json 插队请求 —— 父进程（wbtui 批量跑器）在本用例结束后
+           先把「无尽模式-世界竞赛」提到队列下一位
+      当前用例本身就是 endless_world 时不写请求（它已经在跑，插队只会白烧 💎20/次）。
+      join=False 只给「明确只想清障」的调用方用，保持旧行为。
     """
     # ⚠ 2026-11-23（周一实测）：周一随无尽挑战赛刷新会**先叠一层「本周超频装备」**，
     #   它把 grp_x 盖住 → 必须先点「知道了」剥掉上层，再回到原判据关下层
@@ -256,9 +279,105 @@ def dismiss_group_popup(sc: Screen) -> bool:
         return False
     if st.get(GROUP_POPUP_JOIN) is None and st.get(GROUP_POPUP_LATER) is None:
         return False
-    sc.click(x, "关闭「无尽限时小组赛」弹窗(稍后参与)")
-    _c.time.sleep(0.8)
-    return True
+    day = _c.time.strftime("%Y-%m-%d")
+    if sc.dry:
+        if join:
+            log("[dry] 遇到「无尽挑战赛」弹窗 → 计划点「立即参加」"
+                "（当前用例结束后插队跑 无尽模式-世界竞赛）")
+        else:
+            log("[dry] 会点 X 关闭「无尽挑战赛」弹窗")
+        return True
+    if not join:
+        sc.click(x, "关闭「无尽挑战赛」弹窗(稍后参与)")
+        _c.time.sleep(0.8)
+        return True
+    if nextup.joined_today(day):
+        # 今天已自动参加过 → 再点「立即参加」只是白占「今日剩余次数」，只关窗
+        sc.click(x, "关闭「无尽挑战赛」弹窗(今日已参加)")
+        _c.time.sleep(0.8)
+        return True
+    hit = _popup_join_hit(sc, st)
+    if hit is None:                       # 黄键与蓝键都没认出来 → 不盲点
+        return False
+    if _join_group_popup(sc, hit):
+        nextup.mark_joined(day)
+        _request_endless(day)
+        return True
+    # 参加没成功（点击被吞/淡入未齐）→ 退回关闭，别让弹窗继续盖住调用方的页面
+    log("⚠ 参加没成功 → 退回点 X 关闭（不记参加状态、不插队）")
+    x2 = sc.find(GROUP_POPUP_X, 0.90)
+    if x2 is not None and x2[2] >= 0.93:
+        sc.click(x2, "关闭「无尽挑战赛」弹窗(参加失败退路)")
+        _c.time.sleep(0.8)
+        return True
+    return False
+
+
+def _popup_join_hit(sc: Screen, st: dict):
+    """取「立即参加」的点击点：模板命中优先；被压暗认不出时用「稍后参与」+固定偏移兜底。"""
+    j = st.get(GROUP_POPUP_JOIN)
+    if j is not None:
+        return j
+    later = st.get(GROUP_POPUP_LATER)
+    if later is None:
+        return None
+    k = sc.w / 845.0                     # 偏移量按基准 845 宽标定 → 换到当前客户区
+    return (round(later[0] + GROUP_POPUP_JOIN_OFF[0] * k),
+            round(later[1] + GROUP_POPUP_JOIN_OFF[1] * k), later[2])
+
+
+def _join_group_popup(sc: Screen, join_hit) -> bool:
+    """点「立即参加」→ 关掉参加后弹出的排行榜页。返回是否真的参加上了。
+
+    参加成功后游戏从弹窗跳到「无尽限时小组赛」排行榜页（真帧 shots/_endless_grp_join.png）。
+    该页只是排行榜：页标 grp_rank_title + 右上 X 双证据才点（单看 X 会误关设置页/详情页）。
+    弹窗仍在屏 = 这一下被吞/淡入未齐 → 返回 False（由调用方退回点 X，不写任何状态）。
+    """
+    sc.click(join_hit, "立即参加（无尽挑战赛）")
+    joined = False
+    last = None
+    for _ in range(5):
+        _c.time.sleep(1.3)
+        st = sc.look(*GROUP_JOIN_PAGE_PROBES, th=0.90)
+        last = st
+        if st.get("claim_btn") is not None:            # 参加后若弹「恭喜获得」→ 领取
+            sc.click(st["claim_btn"], "领取（参加无尽挑战赛）")
+            joined = True
+            continue
+        if st.get(GROUP_RANK_CLAIM) is not None:       # 结算排行页无返回键 → 领取奖励离页
+            sc.click(st[GROUP_RANK_CLAIM], "领取奖励（离开小组赛结算页）")
+            joined = True
+            continue
+        if st.get(GROUP_RANK_TITLE) is not None and st.get(GROUP_POPUP_X) is not None:
+            sc.click(st[GROUP_POPUP_X], "关闭小组赛排行榜（参加完成）")
+            joined = True
+            continue
+        if st.get(GROUP_POPUP_JOIN) is not None or st.get(GROUP_POPUP_LATER) is not None:
+            continue                                   # 弹窗还在 → 再等一拍（点击被吞/淡入）
+        joined = True                                  # 弹窗消失 = 参加成功（页面已推进）
+        break
+    if not joined and last is not None and (last.get(GROUP_POPUP_JOIN) is None
+                                            and last.get(GROUP_POPUP_LATER) is None):
+        # 最后一拍弹窗已不在屏（只是没认出排行榜页）→ 也算参加上了
+        joined = True
+    if joined:
+        sc.shot("endless_joined")
+    if not joined:
+        log("✗ 点了「立即参加」但弹窗没消失（点击被吞/淡入未齐？）")
+    return joined
+
+
+def _request_endless(day: str) -> None:
+    """落一条插队请求：本用例结束后先跑「无尽模式-世界竞赛」。
+
+    当前用例本身就是它时不写 —— 已经在跑，再排一次只会白烧 💎20/次。
+    """
+    cur = getattr(_c.CURRENT, "case", None)
+    if cur == ENDLESS_CASE:
+        log("已是「无尽模式-世界竞赛」本身 → 不再请求插队")
+        return
+    ts = nextup.request(ENDLESS_CASE, day=day, by=cur or "")
+    log(f"已请求插队: 本用例结束后先跑「无尽模式-世界竞赛」(ts={ts:.0f})")
 
 
 def claim_group_rank(sc: Screen, *, th: float = TH_STRICT) -> bool:
