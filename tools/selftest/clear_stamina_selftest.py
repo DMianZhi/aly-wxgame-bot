@@ -156,6 +156,13 @@ def scene_start_pill(rp):
     return ok, (f"药丸亮黄却先读成 9 → 重读得 "
                 f"{None if got is None else got['cur']}（期望 209）")
 
+def scene_start_pill_full(rp):
+    """⑪ 满格药丸也是黄的: 119/120 必须直接采信（2026-12-13 实跑卡死回归）。"""
+    got = _with_stub_read([{"cur": 119, "cap": 120}] * 3,
+                          lambda: cs.read_stamina_start(object(), gap=0), over=True)
+    ok = got is not None and got["cur"] == 119
+    return ok, f"药丸亮黄但读数 119/120（满格）→ {None if got is None else got['cur']}（期望 119）"
+
 def scene_no_ad(rp):
     """⑥ 硬约束：源码里不许出现对「双倍奖励」的点击。"""
     src = Path(cs.__file__).read_text(encoding="utf-8")
@@ -179,4 +186,5 @@ if __name__ == "__main__":
         ("⑧ 误读持续 → 停手不采信", [], scene_read_implausible),
         ("⑨ 完全读不到 → unreadable(不判成功)", [], scene_read_unreadable),
         ("⑩ 起始读数与药丸亮黄矛盾 → 重读", [], scene_start_pill),
+        ("⑪ 满格药丸也黄: 119/120 直接采信", [], scene_start_pill_full),
     ])

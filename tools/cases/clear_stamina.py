@@ -68,6 +68,7 @@ TARGET_HI = 21           # 目标上限：<=20 即达标（10~20；扫荡整跳 
 MAX_ROUNDS = 40          # 过冲保护：一轮 10~15 体力，40 轮够清 ~550
 MAX_ROUND_DROP = 15      # 物理上限：一次扫荡最多扣 15 点（⚡15 是面板上的最大消耗）
 REGEN_SLACK = 1          # 读数比推算大 1 以内算自然恢复/取整边界
+PILL_MISREAD_RATIO = 0.6  # 药丸亮黄 + 读数 < 上限×此系数 才怀疑「漏位」（满格也是黄）
 STAR_FIRST = 4           # 用户口径：先扫 4星材料，没了再降级到 5星
 MAT = "auto"             # 材料类型：读 4 个计数取**真正最少**（沿用项目口径）
 
@@ -258,7 +259,16 @@ def read_stamina_start(sc: kit.Screen, tries: int = 3, gap: float = 0.8):
         if r is not None:
             over = _stam.over_cap(sc)
             if over is True and r["cur"] <= r["cap"]:
-                log(f"⚠ 药丸亮黄(超上限) 却读成 {r['cur']}/{r['cap']} → 数字疑似漏位，重读")
+                # ⚠ 2026-12-13 实跑: 119/120 的药丸**也是亮黄**（满格渐变，黄占比 0.44 ≥ 0.20）
+                #   → 旧判据判「超上限却读成 ≤上限」，连读 3 次全矛盾 → unreadable，
+                #   明明读数是对的（「第二次体力清空」就是这么直接退出的）。
+                #   漏位是**量级**误差（209→9、64→4），绝不会只差 1~2 点 → 只有读数
+                #   明显低于上限（< cap×PILL_MISREAD_RATIO）才值得怀疑漏位。
+                if r["cur"] < r["cap"] * PILL_MISREAD_RATIO:
+                    log(f"⚠ 药丸亮黄(超上限) 却读成 {r['cur']}/{r['cap']} → 数字疑似漏位，重读")
+                else:
+                    log(f"药丸亮黄但读数 {r['cur']}/{r['cap']} 接近上限（满格也是黄）→ 采信")
+                    return r
             else:
                 return r
         if i + 1 < tries:
