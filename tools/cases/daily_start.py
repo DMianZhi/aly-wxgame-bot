@@ -56,7 +56,7 @@ WX_POPUP = "lg_welfare_popup"     # 微信侧「有1个礼包可领取」弹窗�
 
 START_POS = (445, 1182)           # 845x1521 下启动按钮文字中心（实测）
 COLLAPSE_ICON = (54, 37)          # 微信小游戏窗口左上角「收起侧栏」图标（固定像素）
-WX_X_FROM_TITLE = (-242, 2)       # 福利弹窗标题中心 → 左上角 X 中心（实测 405,522 → 165,524）
+WX_X_FROM_TITLE = (-245, -7)      # 福利弹窗标题中心 → 左上角 X 中心（2026-12-13 实测 419,520 → 174,513）
 WX_POPUP_TH = 0.80
 WX_PANEL_TH = 0.85
 LAUNCH_TIMEOUT = 90.0             # 拉起后等窗口出现的上限（微信要转十几秒）
@@ -87,6 +87,29 @@ def _raw_find(img, name: str, th: float):
     return (loc[0] + tpl.shape[1] // 2, loc[1] + tpl.shape[0] // 2, float(score))
 
 
+def _sync_rect(sc: kit.Screen) -> bool:
+    """把 sc.rect 同步成窗口**当前**客户区；窗口没了返回 False。
+
+    ⚠ 2026-12-13 实跑失败根因: 冷启动时微信先把窗口开成 600x1142（白屏），加载完
+      （福利面板/礼包弹窗弹出）后自己变成 1329x1145、再变成 1145x1521，而 Screen.rect
+      是 open_screen 那一刻的旧值 → grab 出来的位图尺寸与窗口对不上（留证帧
+      600x1142，而 find_game_window 同一秒报 1329x1145）→ 微信侧模板 1:1 全失配
+      → close_welfare 零点击、窗口永远收不回 845。
+      → 凡是抓帧/点击之前、窗口尺寸可能变过的地方，都先调这个。
+    """
+    rect = _bot.find_game_window(CONF.title_keyword, CONF.process_name)
+    if rect is None:
+        return False
+    if (rect.w, rect.h, rect.x, rect.y) == (sc.w, sc.h, sc.rect.x, sc.rect.y):
+        return True
+    old = f"{sc.w}x{sc.h}"
+    sc.rect = rect
+    sc._invalidate()
+    log(f"窗口已变 {old} → {rect.w}x{rect.h} @({rect.x},{rect.y})"
+        "（微信自己改的，先同步坐标系）")
+    return True
+
+
 def _scroll_onscreen(sc: kit.Screen) -> None:
     """把跑到屏幕左侧外面的窗口挪回 x=0（微信展开福利面板时会**向左长出去**）。
 
@@ -94,8 +117,10 @@ def _scroll_onscreen(sc: kit.Screen) -> None:
       面板整块在屏幕外，按客户区坐标算出来的点击点落在负坐标上，
       轻则点空、重则点到别的窗口 → 必须先把窗口挪回来。
     """
-    rect = _bot.find_game_window(CONF.title_keyword, CONF.process_name)
-    if rect is None or rect.x >= 0:
+    if not _sync_rect(sc):
+        return
+    rect = sc.rect
+    if rect.x >= 0:
         return
     if sc.dry:
         log(f"[dry] 窗口在屏幕外（x={rect.x}）→ 会挪回 x=0")
@@ -146,10 +171,10 @@ def fit_window(sc: kit.Screen) -> bool:
     """客户区调成标准 845x1521 + 外框贴屏幕左侧；被最小宽度卡住时先收面板再试。"""
     want = (CONF.standard_w, CONF.standard_h)
     for attempt in (1, 2):
-        rect = _bot.find_game_window(CONF.title_keyword, CONF.process_name)
-        if rect is None:
+        if not _sync_rect(sc):      # ⚠ 必须用窗口**当前**矩形，别拿 open_screen 的旧值
             log("游戏窗口不见了")
             return False
+        rect = sc.rect
         if (rect.w, rect.h) == want and rect.x <= 24:
             sc.rect = rect
             sc._invalidate()
