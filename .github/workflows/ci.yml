@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    # 项目强依赖 Windows（PrintWindow / pywinauto / msvcrt），Linux runner 上 import 就会挂
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: 同步依赖
+        run: uv sync
+
+      - name: 静态检查（导入 / 注册表 / docstring 计数 / ruff 基线）
+        run: uv run python tools/selftest/smoke.py
+
+      - name: 文档与注册表是否同步
+        run: uv run python tools/maint/docs.py --check
+
+      - name: ruff
+        run: uvx ruff check wb tools

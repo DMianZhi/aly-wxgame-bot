@@ -764,7 +764,8 @@ MAINT_TOOLS = [
             "只截屏**零点击零拖拽**; 旧 cr_rescue/cr_near 收割错位(纯星空/爆炸特效)已隔离 templates/_bad/, "
             "挑含「救援中/靠近救援」标记的帧裁文字区覆盖回 templates/ 即恢复救援检测(阈值 0.82)"),
     _e("docs", "文档清单生成", MAINT, flags="--check",
-       note="按 wb/registry.py 重写 README 的用例清单/结构树（--check 只校验同步）"),
+       note="按 wb/registry.py 重写三处标记区（--check 只校验同步）: README 概览表、"
+            "docs/cases.md 全量清单、docs/architecture.md 目录树；清单只在注册表定义一次"),
     _e("build_digits", "重建机友加成小字模板", MAINT, flags="--shot x.png --truth ... --skip 930 --dry",
        note="源: 选择机友页 5 行战力真值；**高亮行必须 --skip**（配色不同会污染模板）；"
             "源数据无 3 → templates/digits 缺 dg3，未补（乱补会把 7/8/9 读成 3，是危险方向）"),
@@ -870,5 +871,8 @@ def render_structure() -> str:
         f"templates/         按钮模板图（{tpl_count} 张，由 crop_* 用例与运行期裁剪产出）",
         "shots/             截图：snap_* 校准源、*_selftest 判层夹具、montage 预览（运行产物，不入库）",
         "fixtures/          自检真帧入库区（无损重压的真帧 + MANIFEST，见 maint/sync_fixtures）",
+        "docs/              文档：getting-started(快速开始) / architecture(架构) / cases(清单) / "
+        "case-notes(踩坑) / developing(开发) / troubleshooting(排障) / contributing(贡献)",
+        ".github/workflows/ CI：windows-latest 上跑 smoke + docs --check + ruff",
         "```",
     ])
