@@ -71,6 +71,10 @@ NOPICK = "_qa_s20_nopick.png"       # 真帧(845x1521, 2026-12-13 事故): 快�
 GATE_NEG = "_qa_gate_43966.png"     # 真帧(816x1507, 2026-11-02 事故): 消耗金币 **43966**
 #   当时闸门只告警 → 照样点了黄键 → 经验被一次性烧光(用户报的 bug)。
 #   ⚠ 独立命名(拷自当时留证 _quickadv_cost_mismatch_1.png): 留证名会被下次实跑重写。
+GATE_POS = "_qa_cost_5538_real.png"  # 真帧(845x1521, 2026-12-15): 消耗金币**确实是 5538**
+#   ⚠ 为什么非要一张真正样本: 旧自检的正样本是 _patch_5538「把字模贴回画面」(自证 ≈1.0),
+#     字模一旦过时它永远测不出来 —— 2026-12-15 00:41 那轮就整批误拦(每行 0.659 < 0.70,
+#     11 行全跳过、进阶 0 次), 自检却是绿的。真帧正样本才能锁住「字模对得上真机」。
 
 # 金标准坐标: 全部**从夹具帧实测**(模板命中中心), 不是手填
 C_ADJ = (711, 618)          # qa_adj「调整数量」
@@ -474,6 +478,20 @@ def case_cost_gate(rp):
                   f"事故帧可喂列={feeds}(期望非空, 价格交给闸门)")
 
 
+def case_cost_gate_real(rp):
+    """⑦d 成本闸门**真帧正样本**(2026-12-15 误拦回归): 真 5538 必须放行。
+
+    00:41 那轮: 字模是 814 宽旧帧裁的(左边还带金币高光白点), 真机读到 0.659 < 0.70
+    → 4 个页签 11 行全判「不是 5538」跳过, 进阶 0 次。字模按真帧重裁后应 ≈1.0。
+    断言: 真帧 cost_ok True(放行); 门槛必须有余量(不低于 COST_IOU + 0.2)。
+    """
+    img = rp.imgs[0]
+    got = qa.cost_ok(_Still(img))
+    iou = qa._cost_iou(_Still(img), qa._tpl("qa_cost5538"))
+    good = bool(got) and iou is not None and iou >= qa.COST_IOU + 0.2
+    return good, (f"真帧 5538 判={got}(期望 True) IoU={iou:.3f}"
+                  f"(期望 ≥{qa.COST_IOU + 0.2:.2f}, 门限 {qa.COST_IOU})")
+
 class _MiniSc:
     """只实现 exp_low/dismiss_exp_low 用到的接口；每次点击换下一帧，零真实 IO。
 
@@ -663,6 +681,7 @@ def main() -> int:
         ("材料不足弹窗 → 关掉、本行放弃(2026-10-31)", [EXPLOW], case_exp_low),
         ("未选料弹窗 → 取消进阶关掉、本行放弃(2026-12-13)", [NOPICK], case_no_pick),
         ("成本闸门(金币≠5538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
+        ("成本闸门真帧正样本(真 5538 必须放行, 2026-12-15 误拦)", [GATE_POS], case_cost_gate_real),
     ]
     if not ok_fix:
         print("[SKIP] 缺真帧组 → 只跑不依赖整轮帧组的场景")
