@@ -1,0 +1,36 @@
+wxgame-bot
+Copyright 2026 DMianZhi
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+--------------------------------------------------------------------------
+第三方组件
+--------------------------------------------------------------------------
+本项目以依赖（dependency）方式使用下列开源软件，未修改、未内联其源码：
+
+  opencv-python   Apache-2.0
+  numpy           BSD-3-Clause
+  pyautogui       BSD-3-Clause
+  pillow          HPND
+  rich            MIT
+  pywinauto       BSD-3-Clause
+  uv (开发工具)    Apache-2.0 / MIT
+
+各组件版权归其各自作者所有，完整许可文本见对应发行包。
+
+--------------------------------------------------------------------------
+关于游戏素材
+--------------------------------------------------------------------------
+templates/ 与 fixtures/ 下的图像为本项目在**本机**运行自动化脚本时截取的
+界面截图/模板裁剪，仅用于界面元素定位与回归测试。游戏美术、商标、角色形象等
+相关权利归游戏开发商/发行商所有，不在本协议授权范围内。

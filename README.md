@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D4?logo=windows&logoColor=white)](docs/getting-started.md#环境要求)
 [![OpenCV](https://img.shields.io/badge/OpenCV-模板匹配-5C3EE8?logo=opencv&logoColor=white)](docs/architecture.md)
 [![Selftests](https://img.shields.io/badge/离线自检-33%20套-4C8C4A)](docs/cases.md)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 </div>
 
@@ -110,4 +110,9 @@ uv run python tools/selftest/clear_stamina_selftest.py   # 单个用例的离线
 
 ## 📄 许可证
 
-[MIT](LICENSE) © 2026 DMianZhi
+[Apache License 2.0](LICENSE) © 2026 DMianZhi
+
+- 商用 / 修改 / 再分发都可以，**保留版权声明与许可声明**即可（见 [NOTICE](NOTICE)）；
+- 修改过的文件需**注明已修改**；
+- 含**明示的专利授权**（被起诉专利侵权时自动终止）；
+- 不授予商标权；游戏美术/角色形象的权利归游戏厂商，不在本协议范围内。
