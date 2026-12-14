@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import cv2  # noqa: E402
 
-from wb import kit, selftest_kit as st, stamnum as sn  # noqa: E402
+from wb import selftest_kit as st, stamnum as sn  # noqa: E402
 from wb.bot import find_on_frame  # noqa: E402
 from wb.cfg import SHOTS_DIR  # noqa: E402
 
@@ -48,13 +48,27 @@ CASES: list[tuple[str, int, int]] = [
     ("_cs_stam165.png", 165, 120),                         # 6 字形
     ("_cs_stam40.png", 40, 120),                           # 4|0 与 0|/ **同时**粘连（2026-12-12）
     ("_cs_stam66.png", 66, 120),                           # 第二个 6 宽 15 → 6_v2（2026-12-12）
+    ("_cs_stam18.png", 18, 120),                           # 8 只 0.7120 → 8_v2（2026-12-14）
 ]
 
 
-def scene_read(expect_cur: int, expect_cap: int):
+def scene_read(name: str, expect_cur: int, expect_cap: int):
+    """直读 fixtures/ 里的稳定副本（**不走 Screen**）。
+
+    ⚠ 2026-12-14 踩到: 原来用 `kit.open_screen()`（回放从 shots/ 取帧），而
+      `_bossmode_flash_dialog_pegasus.png` 正好是 boss_mode 的**留证名** ——
+      当天实跑把它覆盖成体力 263 的新截图后，自检就报 235→263 的**假 FAIL**。
+      fixtures/ 是入库的稳定副本（hydrate 只补缺、不覆盖），所以这里优先它。
+    """
     def _scene(rp):
-        sc = kit.open_screen(th=0.86, prefix="_sn_self")
-        got = sn.read(sc)
+        p = st.FIXTURES_DIR / name
+        if not p.exists():
+            p = SHOTS_DIR / name
+        img = cv2.imread(str(p))
+        hit = find_on_frame(img, "stamina_entry", sn.ENTRY_TH) if img is not None else None
+        got = sn.read_frame(img, hit[0], hit[1]) if hit else None
+        if got is None:
+            return False, f"读不出（{p.name}，拒因={sn.LAST_REJECT}）"
         cur, cap = got.get("cur"), got.get("cap")
         ok = (cur == expect_cur) and (cap == expect_cap)
         return ok, (f"读出 {got.get('raw')!r} → {cur}/{cap}"
@@ -97,7 +111,7 @@ def scene_veto(rp):
                 f" / 拒因={reject}")
 
 if __name__ == "__main__":
-    cases = [(f"读 {name} → {cur}/{cap}", [name], scene_read(cur, cap))
+    cases = [(f"读 {name} → {cur}/{cap}", [name], scene_read(name, cur, cap))
              for name, cur, cap in CASES]
     cases.append(("首位认不出 → 拒读(不许读成 65)", [], scene_veto))
     st.run_one("stamnum 体力数字读取自检", cases)
