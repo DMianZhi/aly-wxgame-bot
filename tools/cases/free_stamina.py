@@ -50,6 +50,11 @@ POPUP_TH = 0.95
 # 辅助判据 sweep_close(弹窗右上角同款 X, (750,415)): 弹窗两版实测 0.970/0.994, 首页 <0.90。
 POPUP_TH_LOOSE = 0.88
 POPUP_AUX_TH = 0.90
+# 点体力入口的尝试次数 / 每次等弹窗的时间
+# ⚠ 2026-12-14: 首页刚进场后第一次点击可能被吞（见 goto_popup 注释），补点一次兜住。
+ENTRY_TRIES = 2
+ENTRY_WAIT = 6.0
+ENTRY_WAIT_RETRY = 4.0
 
 PLAN = """[dry] 计划:
   首页 --(stamina_entry 体力入口)--> 体力购买弹窗(stamina_close)
@@ -87,19 +92,46 @@ def _popup_x(sc: kit.Screen):
 
 
 def goto_popup(sc: kit.Screen, idx: int) -> bool:
-    """确保体力弹窗开着；已在场则不再点入口。"""
+    """确保体力弹窗开着；已在场则不再点入口。
+
+    ⭐ 2026-12-14 补「点了没反应」的补点重试:
+      logs/fs_20261214-081336.log —— 08:13:37 点中体力入口(score=0.977) 后
+      弹窗 6s 内没出来, 留证帧(_fs_fs_fail_entry1.png) 仍是干净首页;
+      同一帧离线复匹配仍是 (47,135)/0.981 → 不是模板或坐标问题。
+      该用例紧跟 daily_start 之后 3 秒启动(窗口刚被改过尺寸), 而紧随其后的
+      free_sweep 一切正常 → 判为「首页刚进场, 第一次点击被吞」。
+      旧代码点一次就放弃, 当天免费体力整条报失败; 现在最多补点一次。
+    ⚠ 补点前必须确认「弹窗还没开 且 仍在首页」: 否则可能点在弹窗内部(买到体力)
+      或点在别的页面上。
+    """
     if popup_open(sc):
         return True
-    entry = sc.find("stamina_entry")
-    if entry is None:
-        log(f"第{idx}轮: 找不到体力入口，放弃")
-        return False
-    sc.click(entry, "体力入口(stamina_entry)")
-    deadline = kit.now() + 6.0
-    while kit.now() < deadline:
-        if popup_open(sc):
-            return True
-        kit.nap(0.5)
+    for attempt in range(1, ENTRY_TRIES + 1):
+        entry = sc.find("stamina_entry")
+        if entry is None:
+            if popup_open(sc):          # 判据没读到但弹窗其实已开
+                return True
+            log(f"第{idx}轮: 找不到体力入口，放弃")
+            return False
+        what = ("体力入口(stamina_entry)" if attempt == 1
+                else f"体力入口(第{attempt}次补点)")
+        sc.click(entry, what)
+        wait_s = ENTRY_WAIT if attempt == 1 else ENTRY_WAIT_RETRY
+        deadline = kit.now() + wait_s
+        while kit.now() < deadline:
+            if popup_open(sc):
+                return True
+            kit.nap(0.5)
+        if sc.dry:
+            break
+        log(f"第{idx}轮: 点了体力入口没反应（第{attempt}次）")
+        if attempt < ENTRY_TRIES and not kit.is_home(sc):
+            # 已经离开首页 → 可能是弹窗淡入中/跳到别处, 别盲点第二次
+            kit.nap(0.5)
+            if popup_open(sc):
+                return True
+            log(f"第{idx}轮: 画面已不在首页但读不到弹窗 → 不再补点")
+            break
     log(f"第{idx}轮: 弹窗没开出来")
     sc.shot(f"fs_fail_entry{idx}")
     return False
@@ -152,7 +184,14 @@ def one_round(sc: kit.Screen, idx: int) -> str:
         return "ok"
     # 次数用尽: 入口已不存在 或 弹窗被游戏自己收掉(play_ad 的 'gone' 也归到 no_entry)
     if res == "no_entry":
-        log("没有「免费」入口（次数用尽）→ 收尾")
+        # ⭐ 2026-12-14: 两种形态日志要分开（判据不变，免得把「广告没播完」误报成成功）:
+        #   A) 广告层关掉后游戏直接回首页 —— 这一轮其实走完了（真跑实测体力 +50），
+        #      只是弹窗没回来 → 仍按次数用尽收尾，但日志别说成「没有入口」。
+        #   B) 弹窗还在、只是没有「免费」按钮 → 才是真的额度用完。
+        if kit.is_home(sc):
+            log("广告已关闭、游戏已回首页 → 本轮广告走完（奖励已到账），按次数用尽收尾")
+        else:
+            log("没有「免费」入口（次数用尽）→ 收尾")
         close_popup(sc)
         return "exhausted"
     # ⚠ 2026-12-06: 广告层刚消失时弹窗可能仍在淡入, 单帧读不到 → 等一拍再判,

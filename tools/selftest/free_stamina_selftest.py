@@ -68,13 +68,28 @@ def scene_fp_noclick(rp):
 
 
 def scene_entry(rp):
-    """③ 首页正常态：goto_popup 仍会去点体力入口，且只点一次。"""
+    """③ 首页正常态：goto_popup 会去点体力入口，点不动时补点（ENTRY_TRIES 次）后放弃。"""
     sc = kit.open_screen(th=0.86, prefix="_fs_self")
     got = fs.goto_popup(sc, 1)
     clicks = list(rp.real_clicks)
     # ⚠ 夹具换成 _cg_home.png 后入口命中点 = (44,135)（旧夹具是 (32,135)，帧已丢）
-    ok = (got is False) and clicks == [(44, 135)]     # 夹具里入口点不亮 → 等不到弹窗 → False
-    return ok, f"goto_popup={got}（期望 False）点击={clicks}（期望点入口一次）"
+    # ⚠ 2026-12-14: 加入补点重试后，同一张首页帧会被点 ENTRY_TRIES(=2) 次
+    #   （夹具里入口点不亮 → 每次都等不到弹窗 → False）
+    want = [(44, 135)] * fs.ENTRY_TRIES
+    ok = (got is False) and clicks == want
+    return ok, f"goto_popup={got}（期望 False）点击={clicks}（期望补点到 {len(want)} 次）"
+
+
+def scene_entry_retry(rp):
+    """⑦ 第一次点击被吞：首页帧不动 → 补点一次才出弹窗（2026-12-14 实跑现场）。
+
+    帧表 [首页, 首页, 弹窗]: 第一下点击只推进到「还是首页」，第二下才开弹窗。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_fs_self")
+    got = fs.goto_popup(sc, 1)
+    clicks = list(rp.real_clicks)
+    ok = got is True and len(clicks) == 2
+    return ok, f"goto_popup={got}（期望 True）点击={len(clicks)} 次={clicks}（期望补点 1 次即开）"
 
 
 def scene_popup(rp):
@@ -161,4 +176,5 @@ if __name__ == "__main__":
         ("④ 真弹窗仍判在场 + 灰键非免费", [POPUP], scene_popup),
         ("⑤ 次数耗尽链路: 点真 X 收尾一次", [POPUP, HOME], scene_exhausted_round),
         ("⑥ 广告层消失即早退(不再空等到超时)", [AD_CLOSE_TS, AD_STUCK], scene_ad_gone),
+        ("⑦ 首次点击被吞 → 补点一次开出弹窗", [HOME, HOME, POPUP], scene_entry_retry),
     ]))

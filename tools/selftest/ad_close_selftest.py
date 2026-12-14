@@ -61,6 +61,7 @@ GRP_RANK = "_grp_rank_page.png"       # 「无尽限时小组赛」结算排行�
 AD_TRYPLAY = "_ad_tryplay_end.png"    # 2026-11-04 新皮肤「试玩已结束/前往继续体验」橙底页
 AD_BENBEN = "_fs_fs_timeout4.png"
 AD_WXSHOP = "_ad_wxshop_playing.png"
+AD_WXSHOP_DONE = "_ad_wxshop_done.png"   # 2026-12-14 同皮肤「已获得奖励」到账页（深色药丸小字）
 LOWCAP = "_act_act_no_panel.png"        # 2026-12-08 无尽闪击后的「本次挑战只能获得 N 挑战币」框  # 2026-12-07 微信小店/短视频皮肤（浅灰底白字「关闭」）    # 2026-11-05 「奔奔王国」可玩广告到账页（半透明药丸透树）
 FLOAT_Y = 260                          # 顶部广告浮层下界（真实浮层在基准 y≈100~170）
 
@@ -268,6 +269,31 @@ def scene_close_wxshop(rp):
     return ok, f"close_ad_page={got} 事件={rp.events} {note}（浅底白字皮肤）"
 
 
+def scene_close_wxshop_done(rp):
+    """①f 微信小店「已获得奖励」到账页（深色药丸 + 小字号「关闭」）→ 也能点掉。
+
+    2026-12-14 现场（logs/fs_20261214-081838.log）: 该帧上颜色变体最高只有 0.607、
+    旧字形模板 0.49~0.54（均 < 0.86）→ ad_flow 一个标志都认不出 → 20s 后按
+    「广告层已消失」收手、判成「今日免费次数用尽」，广告页留在屏幕上，收尾
+    goto_home 又找不到返回键（shots/_fs_goto_home_stuck.png）。
+    修: 新裁字形变体 ad_close_txt_v4 / ad_rewarded_txt_v4（本帧 0.944 / 0.957，
+    负样本首页/体力弹窗/旧广告帧 ≤0.36）。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    got = kit.close_ad_page(sc, settle=0.0)
+    lay, note = _all_in_float(rp)
+    ok = got and len(rp.events) == 1 and lay
+    return ok, f"close_ad_page={got} 事件={rp.events} {note}（微信小店到账页）"
+
+def scene_ad_flow_wxshop_done(rp):
+    """①g 到账页上 ad_flow 必须**点一次「关闭」**（旧代码零点击就判 gone = 今天的事故）。"""
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    res = kit.ad_flow(sc, page="stamina_free", timeout=20.0, gone_grace=0.5)
+    clicks = list(rp.real_clicks)
+    lay, note = _all_in_float(rp)
+    ok = len(clicks) >= 1 and lay
+    return ok, f"ad_flow={res} 点击={clicks} {note}（期望至少点一次浮层「关闭」）"
+
 def scene_blind_pos(rp):
     """⑭ 35s 兜底「固定位」必须落在「关闭」药丸内（各皮肤）。
 
@@ -308,6 +334,8 @@ if __name__ == "__main__":
         ("①c 「试玩已结束」新皮肤 → 点「关闭」", [AD_TRYPLAY], scene_close_tryplay),
         ("①d 奔奔王国皮肤 → 关闭点空后换点重试", [AD_BENBEN, AD_BENBEN], scene_close_retry),
         ("①e 微信小店浅底皮肤 → 点「关闭」", [AD_WXSHOP], scene_close_wxshop),
+        ("①f 微信小店到账页(深色药丸) → 点「关闭」", [AD_WXSHOP_DONE], scene_close_wxshop_done),
+        ("①g 到账页上 ad_flow 不得零点击判 gone", [AD_WXSHOP_DONE], scene_ad_flow_wxshop_done),
         ("② 播放中页 → 也能关且只点浮层", [AD_PLAY], scene_close_playing),
         ("③ 首页帧 → 零点击", [HOME], scene_home_noop),
         ("④ goto_home 遇广告页 → 自愈回首页", [AD_DONE, HOME], scene_goto_home_recovers),
