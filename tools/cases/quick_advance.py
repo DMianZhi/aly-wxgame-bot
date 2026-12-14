@@ -1260,6 +1260,8 @@ def refine_row(sc: kit.Screen) -> int:
         if not cost_ok(sc):
             sc.shot(f"cost_mismatch_{rnd}", force=True)
             if GATE_BLOCK:
+                global _GATE_BLOCKS
+                _GATE_BLOCKS += 1
                 log(f"✗ 第 {rnd} 轮成本不是 5538 → 拦住, **不点快速进阶**"
                     f"(本行放弃, 零消耗; 留证 cost_mismatch_{rnd})")
                 return REFINE_SKIP
@@ -1415,7 +1417,11 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
     return n
 
 
+_GATE_BLOCKS = 0        # 本轮被成本闸门拦下的行数(收尾据此区分「闸门全拦」与「真的没绿装」)
+
 def run(sc: kit.Screen, args: kit.Args) -> bool:
+    global _GATE_BLOCKS
+    _GATE_BLOCKS = 0
     cap = int(args.max or 6)
     only = (args.type or "").strip()          # --type=僚机 只跑单页签(避开命令超时上限)
     tabs = [t for t in TABS if (not only) or only in (t[0], t[1])]
@@ -1451,7 +1457,15 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         total += run_tab(sc, tab, label, cap)
         log(f"页签「{label}」完成, 累计进阶 {total} 次")
     log(f"页签跑完, 合计进阶 {total} 次")
-    if total == 0:
+    if total == 0 and _GATE_BLOCKS:
+        # ⚠ 2026-12-15: 字模过时那轮 11 行全被闸门拦下, 收尾却报「没有可进阶的绿装(可能已被
+        #   清理干净) → 视为完成」—— 明明什么都没干却报成功, 和「体力清空剩 60+ 报成功」同款。
+        #   拦下本身是口径允许的(非 5538 的行就该跳), 所以不判失败, 但必须**说清楚**是闸门拦的。
+        sc.shot("cost_gate_all", force=True)
+        log(f"⚠ 合计 0 次进阶, 其中 **{_GATE_BLOCKS} 行被成本闸门拦下**(留证 cost_mismatch_*)"
+            f" —— 若这些行的金币**确实**是 5538, 说明读数字/字模坏了(2026-12-15 就是这样),"
+            f" 别当成「已清理干净」")
+    elif total == 0:
         log("本次没有可进阶的绿装(可能已被清理干净) → 视为完成")
     return True
 

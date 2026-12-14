@@ -460,7 +460,9 @@ def case_cost_gate(rp):
                 mock.patch.object(sc, "shot", lambda *_a, **_k: None):
             return qa.refine_row(sc)
 
+    qa._GATE_BLOCKS = 0
     got_block = flow(False)
+    blocks = qa._GATE_BLOCKS          # 收尾要靠它区分「闸门全拦」与「真的没绿装」
     no_go = "qa_go" not in taps
     got_ok = flow(True)
     did_go = "qa_go" in taps
@@ -471,10 +473,11 @@ def case_cost_gate(rp):
     feeds = qa.feed_cols(_Still(img), img)
 
     good = (neg is False and pos is True and got_block == qa.REFINE_SKIP and no_go
-            and got_ok == 1 and did_go and len(feeds) >= 1)
+            and got_ok == 1 and did_go and len(feeds) >= 1 and blocks == 1)
     return good, (f"事故帧(43966)判={neg}(期望 False) 盖成5538后判={pos}(期望 True) "
                   f"闸门拦→返回={got_block}(期望 {qa.REFINE_SKIP}) 拦后点快速进阶={not no_go}(期望 False) "
                   f"放行→进阶={got_ok}(期望 1) 放行点快速进阶={did_go}(期望 True) "
+                  f"闸门拦截计数={blocks}(期望 1) "
                   f"事故帧可喂列={feeds}(期望非空, 价格交给闸门)")
 
 
