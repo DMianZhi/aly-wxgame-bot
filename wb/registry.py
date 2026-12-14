@@ -7,7 +7,7 @@
 分组（tools/ 下的四个子目录）
     daily     31 个每日用例   tools/cases/     —— 一个用例一个文件，失败不互相影响
     crop      26 个裁剪工具   tools/crop/      —— 改坐标/加模板后重跑即可整页重裁
-    selftest  33 个测试       tools/selftest/  —— 31 份离线回放自检 + 冒烟
+    selftest  34 个测试       tools/selftest/  —— 32 份离线回放自检 + 冒烟
     maint     16 个维护工具   tools/maint/     —— 运行期辅助/体检/文档生成
 
 字段
@@ -546,6 +546,10 @@ SELFTESTS = [
             "修 POPUP_TH=0.95（默认 0.86 会把首页轮播误判成弹窗）"),
     _e("free_rally_selftest", "十年集结离线自检", SELFTEST, kit=True,
        note="6 用例：全链路 9 点逐步比对金标准 / 已领跳过 / 未知页中止 / dry / --no-wish / 并发锁"),
+    _e("free_explore_selftest", "星际探索离线自检", SELFTEST, kit=True,
+       note="3 用例(2 张真帧)：**面板上滑淡入**(右上角 X 比内容早画出来)时旧版一拍就判「次数耗尽」→ "
+            "0 轮也报成功(2026-12-15 用户: 明明失败了却报成功) / 内容一直不出来时连续多拍确认才判耗尽并留证 / "
+            "淡入完成后先点「快速探索」且点空判失败(不再静默成功)"),
     _e("boss_hyper_selftest", "BOSS 超限挑战离线自检", SELFTEST, kit=True,
        note="8 用例(6 张真帧 + 4 张 125% 判据真帧 + 3 合成)：判页+名条窄 ROI＋确认弹窗 start 优先"
             "绝不点蓝X(回归坑①)＋fight_one 主链路＋walk 双向扫掠(#6 反向 6/6)＋已击败绿标跳过＋"
