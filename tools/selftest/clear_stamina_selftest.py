@@ -116,7 +116,7 @@ def _with_stub_read(seq, fn, over=None):
     """把 stamnum.read 换成按序列返回（over 非 None 时连带桩住 over_cap）。"""
     it = iter(seq)
     orig_read, orig_over = cs.stamnum.read, cs._stam.over_cap
-    cs.stamnum.read = lambda _sc: next(it)
+    cs.stamnum.read = lambda _sc, **_k: next(it)
     if over is not None:
         cs._stam.over_cap = lambda _sc: over
     try:
@@ -143,7 +143,8 @@ def scene_read_implausible(rp):
 
 def scene_read_unreadable(rp):
     """⑨ 一次都读不到 → unreadable（保持旧行为: 按推算走，但不据此判成功）。"""
-    got, kind = _with_stub_read([None] * 3,
+    # 3 次严格 + 2 次宽松（2026-12-14 加了宽松兜底）都应读不到
+    got, kind = _with_stub_read([None] * 5,
                                lambda: cs.read_stamina_check(object(), 79, gap=0))
     ok = kind == "unreadable" and got is None
     return ok, f"三次都读不到 → kind={kind}（期望 unreadable）"
@@ -162,6 +163,21 @@ def scene_start_pill_full(rp):
                           lambda: cs.read_stamina_start(object(), gap=0), over=True)
     ok = got is not None and got["cur"] == 119
     return ok, f"药丸亮黄但读数 119/120（满格）→ {None if got is None else got['cur']}（期望 119）"
+
+def scene_lenient(rp):
+    """⑫ 严格阈值全灭 + 宽松连读两次一致 + 过物理校验 → 采信（2026-12-14 18/120 回归）。"""
+    def run(seq):
+        return _with_stub_read(seq, lambda: cs.read_stamina_check(object(), 33, gap=0))
+    got, kind = run([None, None, None, {"cur": 18, "cap": 120}, {"cur": 18, "cap": 120}])
+    ok1 = kind == "ok" and got is not None and got["cur"] == 18
+    got2, kind2 = run([None, None, None, {"cur": 18, "cap": 120}, {"cur": 17, "cap": 120}])
+    ok2 = kind2 == "unreadable" and got2 is None
+    got3, kind3 = run([None, None, None, {"cur": 4, "cap": 120}, {"cur": 4, "cap": 120}])
+    ok3 = kind3 == "implausible" and got3 is None
+    ok = ok1 and ok2 and ok3
+    return ok, (f"一致 18 → {kind}/{None if got is None else got['cur']}（期望 ok/18）"
+                f" · 不一致 → {kind2}（期望 unreadable）"
+                f" · 宽松 4 也不合理 → {kind3}（期望 implausible）")
 
 def scene_no_ad(rp):
     """⑥ 硬约束：源码里不许出现对「双倍奖励」的点击。"""
@@ -187,4 +203,5 @@ if __name__ == "__main__":
         ("⑨ 完全读不到 → unreadable(不判成功)", [], scene_read_unreadable),
         ("⑩ 起始读数与药丸亮黄矛盾 → 重读", [], scene_start_pill),
         ("⑪ 满格药丸也黄: 119/120 直接采信", [], scene_start_pill_full),
+        ("⑫ 严格读不出 → 宽松连读一致才采信", [], scene_lenient),
     ])

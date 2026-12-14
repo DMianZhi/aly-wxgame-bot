@@ -69,6 +69,7 @@ MAX_ROUNDS = 40          # 过冲保护：一轮 10~15 体力，40 轮够清 ~55
 MAX_ROUND_DROP = 15      # 物理上限：一次扫荡最多扣 15 点（⚡15 是面板上的最大消耗）
 REGEN_SLACK = 1          # 读数比推算大 1 以内算自然恢复/取整边界
 PILL_MISREAD_RATIO = 0.6  # 药丸亮黄 + 读数 < 上限×此系数 才怀疑「漏位」（满格也是黄）
+LENIENT_MIN_SCORE = 0.68   # 严格阈值(0.72)读不出时的兜底：**必须连读两次一致** + 过物理校验
 STAR_FIRST = 4           # 用户口径：先扫 4星材料，没了再降级到 5星
 MAT = "auto"             # 材料类型：读 4 个计数取**真正最少**（沿用项目口径）
 
@@ -216,6 +217,30 @@ def read_stamina(sc: kit.Screen, tries: int = 2, gap: float = 0.6):
         log(f"（拒读原因: {stamnum.LAST_REJECT}）")
     return None
 
+def read_stamina_lenient(sc: kit.Screen, tries: int = 2, gap: float = 0.6):
+    """严格阈值读不出时的兜底：放宽单字阈值到 LENIENT_MIN_SCORE，**必须两次读数完全一致**。
+
+    ⚠ 2026-12-14: 08:32 那轮「体力清空」在 18/120 上整轮读不出（8 只 0.7120 < 0.72），
+      第 15/17 轮与收尾全部 unreadable → 明明已经清到 18 却只能报 code=1。
+      单份字模 + 固定阈值永远会漏掉某些渲染位姿，而**数值是离散的、画面是静止的** →
+      放宽阈值连读两次一致时可信度远高于单次；再由调用方的物理校验（一轮最多掉 15 点）
+      把关，错到量级会被直接拒掉。抽样错一个字（比如 8 认成 0）也只差个位数。
+    """
+    vals: list[int] = []
+    for i in range(max(1, tries)):
+        r = stamnum.read(sc, min_score=LENIENT_MIN_SCORE)
+        if r is not None:
+            vals.append(r["cur"])
+            if i == 0:
+                first = r
+        if i + 1 < tries:
+            kit.nap(gap)
+    if len(vals) >= 2 and len(set(vals)) == 1:
+        return first
+    if vals:
+        log(f"⚠ 宽松读数不一致 {vals} → 不采信")
+    return None
+
 def read_stamina_check(sc: kit.Screen, expect: int, *, tries: int = 3,
                        gap: float = 0.7):
     """读回体力，并用「物理可能」校验读数 —— 一轮最多掉 MAX_ROUND_DROP 点。
@@ -243,6 +268,13 @@ def read_stamina_check(sc: kit.Screen, expect: int, *, tries: int = 3,
         if i + 1 < tries:
             kit.nap(gap)
     if not saw_value:
+        r = read_stamina_lenient(sc)
+        if r is not None:
+            if expect - MAX_ROUND_DROP <= r["cur"] <= expect + REGEN_SLACK:
+                log(f"（严格阈值读不出 → 宽松 {LENIENT_MIN_SCORE} 连读两次一致取 {r['cur']}）")
+                return r, "ok"
+            log(f"⚠ 宽松读数 {r['cur']} 也不在 [{expect - MAX_ROUND_DROP}, {expect}] 内")
+            return None, "implausible"
         return None, "unreadable"
     log(f"⚠ 回读 {bad} 与推算 {expect} 矛盾（一轮最多掉 {MAX_ROUND_DROP} 点）")
     return None, "implausible"
