@@ -1061,10 +1061,17 @@ def find_in_game(name: str, rect: WinRect, threshold: float):
 
 # --------------------------------------------------------------- 拟人点击
 
-def configure_mouse(dry_run: bool) -> None:
+def configure_mouse(dry_run: bool, *, input_mode: str | None = None) -> None:
     # 自定义急停(只认左上角)已接管 → 保持 pyautogui 内置四角急停**关闭**（见模块顶部说明）。
     # dry-run 本来就不动鼠标，无需特殊处理。
     pyautogui.FAILSAFE = False
+    if input_mode is None:                   # 未显式指定 → 读 config.toml [bot].input_mode
+        try:
+            from .cfg import CONF
+            input_mode = CONF.input_mode
+        except Exception:                    # 配置缺失/循环导入 → 退化到真实光标
+            input_mode = "cursor"
+    set_input_mode(input_mode)
 
 
 FAILSAFE_PX = 4             # 鼠标落在左上角这么大范围内 = 急停手势
@@ -1150,12 +1157,20 @@ def wheel_xy(cx: int, cy: int, notches: int, rect: WinRect, dry_run: bool = Fals
     """
     if dry_run or notches == 0:
         return
-    x, y = cx + rect.x, cy + rect.y
-    _guard_click(rect, x, y)
     user32 = ctypes.windll.user32
+    x, y = cx + rect.x, cy + rect.y
+    step = 120 if notches > 0 else -120
+    if INPUT_MODE == "post":     # 消息滚轮: 不动光标(WM_MOUSEWHEEL 的 lParam 收**屏幕**坐标)
+        target, tx, ty = _deep_child(rect.hwnd, cx, cy)
+        pt = wintypes.POINT(tx, ty)
+        user32.ClientToScreen(wintypes.HWND(target), ctypes.byref(pt))
+        for _ in range(abs(int(notches))):
+            _post_msg(target, _WM_MOUSEWHEEL, (step & 0xFFFF) << 16, pt.x, pt.y)
+            time.sleep(pause)
+        return
+    _guard_click(rect, x, y)
     user32.SetCursorPos(int(x), int(y))
     time.sleep(0.12)
-    step = 120 if notches > 0 else -120
     for _ in range(abs(int(notches))):
         user32.mouse_event(0x0800, 0, 0, step, 0)      # MOUSEEVENTF_WHEEL
         time.sleep(pause)
@@ -1234,6 +1249,13 @@ def drag_xy(x1: int, y1: int, x2: int, y2: int, rect: WinRect, dry_run: bool = F
     """
     if dry_run:
         return
+    if INPUT_MODE == "post":     # 消息拖拽: 不动光标(2026-12-15)
+        if pre:
+            time.sleep(pre)
+        post_drag(x1, y1, x2, y2, rect, steps=steps, step_pause=step_pause)
+        if hold:
+            time.sleep(hold)
+        return
     sx, sy = x1 + rect.x, y1 + rect.y
     ex, ey = x2 + rect.x, y2 + rect.y
     _guard_click(rect, sx, sy)   # 拖拽同样不许点进无关窗口(2026-10-12)
@@ -1276,14 +1298,173 @@ def click_xy(cx: int, cy: int, jitter: int, delay: tuple[float, float],
 
     2026-10-10 用户两轮要求加快, 现为「真人快速点击」风格: 移动 0.08~0.16s、
     点前停顿 0.02~0.05s —— 随机区间保留(防「过于规律」的风控), 只压时长。
+    2026-12-15: `INPUT_MODE == "post"` 时改走消息通道(见 post_click), 不动光标、
+    不抢前台; 默认仍是真实光标 —— 只有实机验证过「消息点击游戏认」才该切过去。
     """
-    jx = cx + rect.x + random.randint(-jitter, jitter)
-    jy = cy + rect.y + random.randint(-jitter, jitter)
     if dry_run:
         return
+    if INPUT_MODE == "post":
+        post_click(cx, cy, rect, jitter=jitter)
+        time.sleep(random.uniform(*delay))
+        return
+    jx = cx + rect.x + random.randint(-jitter, jitter)
+    jy = cy + rect.y + random.randint(-jitter, jitter)
     _failsafe_check()                        # 自定义急停(只认左上角, 见模块顶部说明)
     _guard_click(rect, jx, jy)
     pyautogui.moveTo(jx, jy, duration=random.uniform(0.08, 0.16))
     time.sleep(random.uniform(0.02, 0.05))
     pyautogui.click()
     time.sleep(random.uniform(*delay))
+
+
+# ------------------------------------------------- 消息点击（不动光标 / 不抢前台）
+# 2026-12-15: 原来「窗口被遮挡也能跑」只在**截屏**上成立 —— 点击走 pyautogui +
+#   _ensure_foreground, 每一下都要把游戏提到前台并挪走真实光标(用户实测: 抢鼠标,
+#   跑起来没法用电脑)。这里补一条**消息通道**: 把 WM_MOUSEMOVE/LBUTTONDOWN/UP
+#   直接发给点击点下最深一层子窗口, 既不移动光标也不抢前台。
+#
+#   ⚠ 为什么必须发给子窗口: 微信小游戏是 Chromium 内核, 真正的输入目标是
+#   Chrome_RenderWidgetHostHWND 这一层; 发给顶层窗口会被直接丢掉(点了没反应)。
+#   ⚠ 坐标要逐层换算到目标子窗口的客户区（见 _deep_child）。
+#
+#   ⚠ 已知边界（2026-12-15 实测 Chromium）: 窗口**完全**被其他窗口盖住时,
+#   Chromium 会把 WebContents 判成不可见并丢掉鼠标消息（全遮 0/1 次、
+#   半遮 1/1 次, 两种都复现过）。所以这条通道的准确语义是「不抢前台、不动鼠标,
+#   但窗口至少得露出一部分」；完全盖住只能回退 cursor 通道。
+#   ⚠ 消息点击只对「处理窗口消息」的界面有效。走 RawInput / GetAsyncKeyState
+#   的程序收不到 —— 用 tools/maint/probe_postclick.py 点一下就知道当前窗口行不行。
+
+INPUT_MODE = "cursor"            # "cursor" = 真实光标(默认) / "post" = 消息点击
+
+_WM_MOUSEMOVE, _WM_LBUTTONDOWN, _WM_LBUTTONUP, _WM_MOUSEWHEEL = 0x0200, 0x0201, 0x0202, 0x020A
+_MK_LBUTTON = 0x0001
+_SMTO_ABORTIFHUNG = 0x0002
+_CWP_ALL = 0x0000                        # ⚠ 不能用 CWP_SKIP*: Chromium 的渲染子窗口
+#   被过滤掉了(实测 SKIP 系列返回 NULL → 退化成发给顶层, y 整个偏 251px)
+
+
+def set_input_mode(mode: str) -> None:
+    """设置点击通道：`post` = 消息点击（后台/遮挡可用），其余 = 真实光标。"""
+    global INPUT_MODE
+    INPUT_MODE = "post" if str(mode or "").strip().lower() == "post" else "cursor"
+
+
+def _client_to_client(src: int, dst: int, cx: int, cy: int) -> tuple[int, int]:
+    """把点从 src 的客户区坐标换算到 dst 的客户区坐标。"""
+    pt = wintypes.POINT(int(cx), int(cy))
+    user32.ClientToScreen(wintypes.HWND(int(src)), ctypes.byref(pt))
+    user32.ScreenToClient(wintypes.HWND(int(dst)), ctypes.byref(pt))
+    return int(pt.x), int(pt.y)
+
+
+def _deep_child(hwnd: int, cx: int, cy: int) -> tuple[int, int, int]:
+    """客户区坐标 (cx,cy) 下最深一层子窗口 + 该点在**它**客户区里的坐标。
+
+    ⚠ 坐标必须逐层换算（2026-12-15 实测）：Chromium 的顶层客户区包含标签栏/地址栏，
+      真正的渲染窗口 Chrome_RenderWidgetHostHWND 是一个子窗口 —— 把顶层的 y 直接
+      发给子窗口，点击会往上偏整个工具栏的高度（实测 175% DPI 下偏 251px，
+      x 恰好不变所以很容易只看到「y 不准」）。
+    """
+    cur, px, py = int(hwnd), int(cx), int(cy)
+    for _ in range(8):                       # 防止异常窗口树死循环
+        child = user32.ChildWindowFromPointEx(wintypes.HWND(cur),
+                                              wintypes.POINT(px, py), _CWP_ALL)
+        if not child or int(child) == cur or not user32.IsWindowVisible(child):
+            break
+        px, py = _client_to_client(cur, int(child), px, py)
+        cur = int(child)
+    return cur, px, py
+
+
+def _post_msg(hwnd: int, msg: int, wparam: int, cx: int, cy: int,
+              timeout_ms: int = 300) -> None:
+    """发一条鼠标消息（同步发送 + 超时，避免卡在无响应的窗口上）。
+
+    ⚠ 用 SendMessageTimeout 而不是 PostMessage: 同步发送保证「移动 → 按下 → 抬起」
+      的顺序，Chromium 对乱序的 posted 消息会当成无效输入丢掉。
+    """
+    lparam = ((int(cy) & 0xFFFF) << 16) | (int(cx) & 0xFFFF)
+    user32.SendMessageTimeoutW(wintypes.HWND(int(hwnd)), int(msg), wparam, lparam,
+                               _SMTO_ABORTIFHUNG, int(timeout_ms), None)
+
+
+def window_covered(rect: WinRect, samples: int = 3) -> tuple[bool, int, int]:
+    """窗口被盖住的程度：返回 (是否**完全**盖住, 露出点数, 采样点数)。
+
+    完全盖住时 Chromium 系窗口会丢掉消息点击（见上方说明），所以 post 通道
+    要先判一声 —— 否则表现为「点了没反应」，很难查。
+    """
+    if not user32.IsWindowVisible(wintypes.HWND(int(rect.hwnd))):
+        return False, 0, 0                   # 本身不可见（自检的靶窗口）→ 不算被遮挡
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    total = shown = 0
+    for i in range(samples):
+        for j in range(samples):
+            sx = rect.x + int(rect.w * (i + 0.5) / samples)
+            sy = rect.y + int(rect.h * (j + 0.5) / samples)
+            win = user32.WindowFromPoint(wintypes.POINT(sx, sy))
+            if not win:
+                continue
+            total += 1
+            if int(user32.GetAncestor(win, 2) or 0) == int(rect.hwnd):   # GA_ROOT
+                shown += 1
+    return (total > 0 and shown == 0), shown, total
+
+
+_WARNED_COVERED = False
+
+
+def post_click(cx: int, cy: int, rect: WinRect, *, jitter: int = 0) -> bool:
+    """消息点击客户区坐标 (cx,cy)：不动光标、不抢前台，返回是否发出。
+
+    先发 WM_MOUSEMOVE（很多按钮靠 hover 态点亮），再按下、抬起。
+    ⚠ 窗口被**完全**盖住时 Chromium 会丢掉消息（见模块上方）, 此时告警一次。
+    """
+    global _WARNED_COVERED
+    covered, shown, total = window_covered(rect)
+    if covered and not _WARNED_COVERED:
+        _WARNED_COVERED = True
+        _warn("游戏窗口被完全盖住 —— Chromium 会丢掉消息点击; "
+              "请把窗口露出至少一部分, 或把 input_mode 改回 cursor")
+    x = int(cx) + (random.randint(-jitter, jitter) if jitter else 0)
+    y = int(cy) + (random.randint(-jitter, jitter) if jitter else 0)
+    x = max(0, min(x, max(0, rect.w - 1)))
+    y = max(0, min(y, max(0, rect.h - 1)))
+    target, tx, ty = _deep_child(rect.hwnd, x, y)
+    if tx < 0 or ty < 0:
+        # 点在子窗口之外（如 Chromium 的标签栏/地址栏区域）→ 子窗口坐标非法，
+        # 改发给顶层（顶层自己会处理这块区域）。
+        target, tx, ty = rect.hwnd, x, y
+    try:
+        _post_msg(target, _WM_MOUSEMOVE, 0, tx, ty)
+        time.sleep(random.uniform(0.02, 0.05))
+        _post_msg(target, _WM_LBUTTONDOWN, _MK_LBUTTON, tx, ty)
+        time.sleep(random.uniform(0.03, 0.08))
+        _post_msg(target, _WM_LBUTTONUP, 0, tx, ty)
+    except Exception as exc:                 # 窗口销毁 / 无权限 → 让上层按失败处理
+        _warn(f"消息点击 ({tx},{ty}) 失败: {exc}")
+        return False
+    return True
+
+
+def post_drag(x1: int, y1: int, x2: int, y2: int, rect: WinRect, *,
+              steps: int = 12, step_pause: float = 0.03) -> None:
+    """消息拖拽：按下 → 分步移动 → 抬起（列表滑动用）。同样不碰光标。"""
+    sx = max(0, min(int(x1), max(0, rect.w - 1)))
+    sy = max(0, min(int(y1), max(0, rect.h - 1)))
+    ex = max(0, min(int(x2), max(0, rect.w - 1)))
+    ey = max(0, min(int(y2), max(0, rect.h - 1)))
+    target, sx, sy = _deep_child(rect.hwnd, sx, sy)
+    ex, ey = _client_to_client(rect.hwnd, target, ex, ey)   # 终点也要换算到同一坐标系
+    _post_msg(target, _WM_MOUSEMOVE, 0, sx, sy)
+    _post_msg(target, _WM_LBUTTONDOWN, _MK_LBUTTON, sx, sy)
+    try:
+        for k in range(1, max(1, steps) + 1):
+            _post_msg(target, _WM_MOUSEMOVE, _MK_LBUTTON,
+                      sx + (ex - sx) * k / steps, sy + (ey - sy) * k / steps)
+            time.sleep(step_pause)
+    finally:
+        _post_msg(target, _WM_LBUTTONUP, 0, ex, ey)

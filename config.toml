@@ -31,3 +31,9 @@ step_timeout = 10.0
 retry_interval = 1.5
 # true = 只找图打日志，不真的点击（调试用）
 dry_run = false
+# 点击通道：
+#   cursor = 真实光标（默认）—— 每下都要把游戏窗口提到前台，会挪走鼠标，跑的时候电脑不能用
+#   post   = 消息点击 —— 把鼠标消息直接发给窗口，不移动光标、不抢前台，窗口被盖住也能点
+#            ⚠ 只对「处理窗口消息」的界面有效（微信小游戏是 Chromium 内核，通常可以）；
+#            切之前先跑 tools/maint/probe_postclick.py 确认当前窗口认这条通道
+input_mode = "cursor"

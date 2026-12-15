@@ -34,6 +34,7 @@ uv run python main.py check
 2. 窗口客户区 **建议正好 845×1521**（= 模板基准 `REF_SIZE`）。尺寸不一致也能跑（见
    [architecture.md 的窗口自适应](architecture.md#窗口自适应)），但长期跑建议固定。
 3. **可以遮挡、可以不前台** —— 抓图走 `PrintWindow`，不是屏幕截图。
+   想让点击也不抢鼠标就设 `[bot] input_mode = "post"`（消息点击），先用 `tools/maint/probe_postclick.py` 验一下。
 4. 顶部约 77px 是微信自绘标题栏，裁模板时必须避开（见 [developing.md](developing.md)）。
 
 ## 配置 `config.toml`

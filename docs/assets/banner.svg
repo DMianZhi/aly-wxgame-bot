@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="wxgame-bot — 雷霆战机：集结 每日任务自动化">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="aly-wxgame-bot — 雷霆战机：集结 每日任务自动化">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0b1220"/>
@@ -36,7 +36,7 @@
 
   <!-- 标题 -->
   <text x="200" y="128" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
-        font-size="58" font-weight="700" fill="#f8fafc" letter-spacing="1">wxgame-bot</text>
+        font-size="52" font-weight="700" fill="#f8fafc" letter-spacing="1">aly-wxgame-bot</text>
   <text x="203" y="182" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
         font-size="30" font-weight="600" fill="url(#accent)">雷霆战机：集结 · 每日任务自动化</text>
   <text x="203" y="228" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"

@@ -51,8 +51,8 @@ wb/selftest_kit.py 离线回放脚手架（实测帧 + 点击驱动状态机，�
 wb/croplab.py      模板裁剪/校验共享库（先校验后落盘）
 tools/cases/       31 个每日用例: daily_start, free_stamina, free_sweep, free_gift, free_explore, redeem_code, sweep_stage, boss_mode, boss_hyper, void_rift, void_raid, friend_stamina, meteor_trap, laser_maze, missile_hunt, free_treasure, free_turn, free_star, free_rally, guild_donate, guild_boss, clear_stamina, clear_bag, quick_advance, s_advance, star_supply, endless_world, claim_activity, claim_reward, community_reward, clear_stamina2
 tools/crop/        26 个模板裁剪工具: crop_quickadv, crop_sadv, crop_adgiveup, crop_rdhome, crop_home, crop_stage, crop_boss, crop_boss_flash, crop_hyper, crop_hyper_closed, crop_hyper125, crop_rift, crop_crusade, crop_treasure, crop_turn, crop_exchange, crop_guild, crop_guildboss, crop_rally, crop_grp_rank, crop_star, crop_adtryplay, crop_adbenben, crop_rdbatch, crop_wkhyper, crop_start
-tools/selftest/    34 个测试: free_turn_selftest, free_star_selftest, free_treasure_selftest, ad_text_selftest, adwatch_selftest, ad_close_selftest, free_stamina_selftest, free_rally_selftest, free_explore_selftest, boss_hyper_selftest, boss_mode_selftest, guild_donate_selftest, quick_advance_selftest, result_page_selftest, guild_boss_selftest, sweep_stage_selftest, clear_stamina_selftest, stamnum_selftest, endless_world_selftest, friend_stamina_selftest, star_supply_selftest, geom_selftest, scale_window_selftest, missile_hunt_selftest, void_rift_selftest, claim_activity_selftest, claim_reward_selftest, meteor_trap_selftest, s_advance_selftest, json_contract_selftest, wbtui_selftest, redeem_code_selftest, daily_start_selftest, smoke
-tools/maint/       16 个维护工具: capture_fixtures, sync_fixtures, live_check, battle_watch, close_popup, probe_live, probe_hyper_detail, probe_panel, probe_star, probe_endless_buy, probe_endless_buy2, rescue_harvest, docs, build_digits, build_bscore_digits, build_mcount_digits
+tools/selftest/    35 个测试: free_turn_selftest, free_star_selftest, free_treasure_selftest, ad_text_selftest, adwatch_selftest, ad_close_selftest, free_stamina_selftest, free_rally_selftest, free_explore_selftest, boss_hyper_selftest, boss_mode_selftest, guild_donate_selftest, quick_advance_selftest, result_page_selftest, guild_boss_selftest, sweep_stage_selftest, clear_stamina_selftest, stamnum_selftest, postclick_selftest, endless_world_selftest, friend_stamina_selftest, star_supply_selftest, geom_selftest, scale_window_selftest, missile_hunt_selftest, void_rift_selftest, claim_activity_selftest, claim_reward_selftest, meteor_trap_selftest, s_advance_selftest, json_contract_selftest, wbtui_selftest, redeem_code_selftest, daily_start_selftest, smoke
+tools/maint/       17 个维护工具: capture_fixtures, sync_fixtures, live_check, battle_watch, close_popup, probe_live, probe_hyper_detail, probe_panel, probe_star, probe_endless_buy, probe_endless_buy2, rescue_harvest, docs, build_digits, build_bscore_digits, probe_postclick, build_mcount_digits
 templates/         按钮模板图（323 张，由 crop_* 用例与运行期裁剪产出）
 shots/             截图：snap_* 校准源、*_selftest 判层夹具、montage 预览（运行产物，不入库）
 fixtures/          自检真帧入库区（无损重压的真帧 + MANIFEST，见 maint/sync_fixtures）
@@ -94,6 +94,29 @@ docs/              文档：getting-started(快速开始) / architecture(架构)
 - 「好友」标题牌是**通用标题牌**，其它页 0.883 误命中 → 页面标志改用更独特的文字模板；
 - 装备UP弹窗与钻石确认弹窗的绿「确认」几乎一样（互相 0.898 / 0.995）→ 必须用**标题**判定；
 - 「说明」按钮在寻宝/转盘/兑换**三页都有**，区分不了页面。
+
+## 点击通道（`input_mode`）
+
+截屏和点击是两件事：截屏一直可以用 `PrintWindow`，**点击**原来只有一条路 ——
+`pyautogui` 挪真实光标 + `_ensure_foreground` 把窗口提到前台，所以跑起来电脑不能用。
+2026-12-15 补了第二条通道，`config.toml [bot].input_mode` 二选一：
+
+| 通道 | 怎么点 | 代价 |
+| --- | --- | --- |
+| `cursor`（默认） | 挪真实光标 + 点击，前置失败就拒绝点击（`_guard_click`） | 抢前台、抢鼠标 |
+| `post` | `SendMessageTimeout` 把 `WM_MOUSEMOVE/LBUTTONDOWN/UP` 发给点击点下最深的子窗口 | 窗口不能**完全**被盖住 |
+
+消息通道的三个坑（都实测过，写在 `wb/bot.py::post_click` 上方）：
+
+1. **必须发给子窗口**：微信小游戏是 Chromium 内核，真正的输入目标是 `Chrome_RenderWidgetHostHWND`，
+   发给顶层窗口会被丢掉。
+2. **坐标要逐层换算**：顶层客户区包含标签栏/地址栏，把顶层 y 直接发给子窗口会偏移整个工具栏的高度
+   （175% DPI 下偏 251px，x 恰好不变，很容易只看到「y 不准」）。
+3. **全遮失效**：窗口被其他窗口完全盖住时，Chromium 把页面判成不可见并丢掉鼠标消息
+   （全遮 0/1 次、半遮 1/1 次）。`post_click` 会先 `window_covered` 采样一遍并告警一次。
+
+切换前用 `tools/maint/probe_postclick.py` 点一下：只发一条消息、前后各截一帧比像素差，
+同时报光标/前台/可见度。离线回归靠 `tools/selftest/postclick_selftest.py`（自建不可见 Win32 窗口当靶子）。
 
 ## 窗口自适应
 
