@@ -8,7 +8,7 @@
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![OpenCV](https://img.shields.io/badge/OpenCV-模板匹配-5C3EE8?style=flat-square&logo=opencv&logoColor=white)](docs/architecture.md)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)](LICENSE)
-[![Selftests](https://img.shields.io/badge/离线自检-34%20套%20%C2%B7%20零消耗-4C8C4A?style=flat-square)](docs/cases.md)
+[![Selftests](https://img.shields.io/badge/离线自检-35%20套%20%C2%B7%20零消耗-4C8C4A?style=flat-square)](docs/cases.md)
 [![PRs](https://img.shields.io/badge/PRs-welcome-ff69b4?style=flat-square)](docs/contributing.md)
 
 **[快速开始](#-快速开始) · [界面](#-交互界面) · [用例](#-用例一览) · [设计要点](#-设计要点) · [文档](#-文档) · [FAQ](#-faq)**
@@ -30,7 +30,7 @@ OpenCV 模板匹配找按钮 → 拟人点击。对游戏来说，它就是一�
 - 🕵️ **看不见的东西不点** —— 每次点击前先判页面（`page()`），弹窗遮罩单独判层，判不出就停手；
 - 🧮 **读数必须过物理常识** —— 体力回读要和「一次最多掉 15 点」对得上，对不上就重读，再不行停手；
 - 🛡️ **花钱的操作有硬闸门** —— 例如「金币 ≠ 5538 绝不点快速进阶」，拦下零消耗，放过不可逆；
-- 🧪 **每条分支都能离线验** —— 34 套自检用真帧回放 + 点击驱动状态机，**不碰游戏窗口、不烧每日次数**。
+- 🧪 **每条分支都能离线验** —— 35 套自检用真帧回放 + 点击驱动状态机，**不碰游戏窗口、不烧每日次数**。
 
 每一条判据背后都是踩过的坑，全部记在 [docs/case-notes.md](docs/case-notes.md) 里。
 
@@ -83,7 +83,7 @@ $ uv run python tools/cases/free_stamina.py
 |---|---|
 | 🖼️ **可遮挡、可不抢鼠标** | 截屏走 `PrintWindow`（不用屏幕截图）；点击默认走真实光标（要前台），设 `[bot] input_mode = "post"` 改走消息点击就不动鼠标、不抢前台 —— 但窗口**不能完全**被盖住（Chromium 全遮时会丢鼠标消息） |
 | 📐 **窗口尺寸自适应** | 601×977 ~ 900×1400 都能匹配（重采样回基准 845×1521，落点误差 ≤1px） |
-| 🧪 **34 套离线自检** | 真帧回放 + 点击驱动状态机，**零消耗**验证每条分支，不烧每日次数 |
+| 🧪 **35 套离线自检** | 真帧回放 + 点击驱动状态机，**零消耗**验证每条分支，不烧每日次数 |
 | 🤖 **给 AI 的 JSON 契约** | 每个用例 `--json` 只往 stdout 打**一行**结构化结果，字段冻结、只增不改 |
 | 🔁 **断点友好** | 「今天已领完」照常 code=0；失败必留证（截图名 = 失败原因） |
 | 🧩 **一个用例一个文件** | 单条可 `--dry` 只出计划；注册表是清单的唯一事实源，文档自动同步 |
@@ -162,7 +162,7 @@ CI 在 `windows-latest` 上跑上面三条（见 [.github/workflows/ci.yml](.git
 |---|---|---|
 | **[快速开始](docs/getting-started.md)** | 第一次用 | 环境要求、安装、摆窗口、`config.toml`、TUI、`--json` 契约、常用命令 |
 | **[架构](docs/architecture.md)** | 想读懂代码 | 分层架构、目录树、一次点击的生命周期、窗口自适应与坐标口径、物理校验、退出码 |
-| **[用例清单](docs/cases.md)** | 查功能 | 31 用例 + 26 裁剪 + 34 自检 + 16 维护（自动生成） |
+| **[用例清单](docs/cases.md)** | 查功能 | 31 用例 + 26 裁剪 + 35 自检 + 17 维护（自动生成） |
 | **[踩坑笔记](docs/case-notes.md)** | 维护用例 | 每条用例「为什么这么判」、哪些假成功 / 误拦踩过 |
 | **[开发指南](docs/developing.md)** | 想加功能 | 新增用例、模板三条铁律、写离线自检、留证命名、提交前检查清单 |
 | **[排障](docs/troubleshooting.md)** | 跑挂了 | 退出码、常见失败、日志怎么读、紧急停止 |

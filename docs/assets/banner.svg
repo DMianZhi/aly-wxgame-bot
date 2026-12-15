@@ -40,7 +40,7 @@
   <text x="203" y="182" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
         font-size="30" font-weight="600" fill="url(#accent)">雷霆战机：集结 · 每日任务自动化</text>
   <text x="203" y="228" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
-        font-size="19" fill="#94a3b8">PrintWindow 截屏 · OpenCV 模板匹配 · 拟人点击 · 34 套零消耗离线自检</text>
+        font-size="19" fill="#94a3b8">PrintWindow 截屏 · OpenCV 模板匹配 · 拟人点击 · 消息点击 · 零消耗离线自检</text>
 
   <rect x="0" y="296" width="1200" height="4" fill="url(#accent)"/>
 </svg>
