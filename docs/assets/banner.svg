@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="wxgame-bot — 雷霆战机：集结 每日任务自动化">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="55%" stop-color="#111c33"/>
+      <stop offset="100%" stop-color="#1a2740"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#f472b6"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="300" fill="url(#bg)"/>
+
+  <!-- 网格 -->
+  <g stroke="#93c5fd" stroke-opacity="0.07" stroke-width="1">
+    <path d="M0 60H1200M0 120H1200M0 180H1200M0 240H1200"/>
+    <path d="M60 0V300M180 0V300M300 0V300M420 0V300M540 0V300M660 0V300M780 0V300M900 0V300M1020 0V300M1140 0V300"/>
+  </g>
+
+  <!-- 光晕 -->
+  <circle cx="1010" cy="70" r="120" fill="#38bdf8" opacity="0.10" filter="url(#glow)"/>
+  <circle cx="180" cy="240" r="110" fill="#818cf8" opacity="0.10" filter="url(#glow)"/>
+
+  <!-- 左侧装饰：准星 -->
+  <g transform="translate(96 150)" stroke="url(#accent)" stroke-width="3" fill="none" opacity="0.9">
+    <circle r="34"/><circle r="12"/>
+    <path d="M0-52V-18M0 18V52M-52 0H-18M18 0H52"/>
+  </g>
+
+  <!-- 标题 -->
+  <text x="200" y="128" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="58" font-weight="700" fill="#f8fafc" letter-spacing="1">wxgame-bot</text>
+  <text x="203" y="182" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="30" font-weight="600" fill="url(#accent)">雷霆战机：集结 · 每日任务自动化</text>
+  <text x="203" y="228" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif"
+        font-size="19" fill="#94a3b8">PrintWindow 截屏 · OpenCV 模板匹配 · 拟人点击 · 34 套零消耗离线自检</text>
+
+  <rect x="0" y="296" width="1200" height="4" fill="url(#accent)"/>
+</svg>
