@@ -1327,10 +1327,11 @@ def click_xy(cx: int, cy: int, jitter: int, delay: tuple[float, float],
 #   Chrome_RenderWidgetHostHWND 这一层; 发给顶层窗口会被直接丢掉(点了没反应)。
 #   ⚠ 坐标要逐层换算到目标子窗口的客户区（见 _deep_child）。
 #
-#   ⚠ 已知边界（2026-12-15 实测 Chromium）: 窗口**完全**被其他窗口盖住时,
-#   Chromium 会把 WebContents 判成不可见并丢掉鼠标消息（全遮 0/1 次、
-#   半遮 1/1 次, 两种都复现过）。所以这条通道的准确语义是「不抢前台、不动鼠标,
-#   但窗口至少得露出一部分」；完全盖住只能回退 cursor 通道。
+#   ⚠ 遮挡（2026-12-15 实测）: Chromium **浏览器**窗口被完全盖住时会把 WebContents
+#   判成不可见并丢掉鼠标消息（全遮 0/1 次、半遮 1/1 次）；但微信小游戏窗口(WeChatAppEx)
+#   全遮时**照样能点**（全遮下点「闯关模式」→ 进了关卡页, 三次都成立）。
+#   所以这条通道的语义就是「不抢前台、不动鼠标，窗口盖不盖住都行」；
+#   万一某个版本开始丢点击, 先拿 probe_postclick.py 看可见度。
 #   ⚠ 消息点击只对「处理窗口消息」的界面有效。走 RawInput / GetAsyncKeyState
 #   的程序收不到 —— 用 tools/maint/probe_postclick.py 点一下就知道当前窗口行不行。
 
@@ -1427,8 +1428,9 @@ def post_click(cx: int, cy: int, rect: WinRect, *, jitter: int = 0) -> bool:
     covered, shown, total = window_covered(rect)
     if covered and not _WARNED_COVERED:
         _WARNED_COVERED = True
-        _warn("游戏窗口被完全盖住 —— Chromium 会丢掉消息点击; "
-              "请把窗口露出至少一部分, 或把 input_mode 改回 cursor")
+        _warn("游戏窗口被完全盖住 —— 若接下来点击没反应, 请把窗口露出一点。"
+              "（2026-12-15 实测: 微信小游戏窗口全遮也能点, 但 Chromium 浏览器窗口会丢; "
+              "本来就不该报错的位置如果开始报错, 先看这一条）")
     x = int(cx) + (random.randint(-jitter, jitter) if jitter else 0)
     y = int(cy) + (random.randint(-jitter, jitter) if jitter else 0)
     x = max(0, min(x, max(0, rect.w - 1)))

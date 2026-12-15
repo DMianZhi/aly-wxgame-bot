@@ -104,7 +104,7 @@ docs/              文档：getting-started(快速开始) / architecture(架构)
 | 通道 | 怎么点 | 代价 |
 | --- | --- | --- |
 | `cursor`（默认） | 挪真实光标 + 点击，前置失败就拒绝点击（`_guard_click`） | 抢前台、抢鼠标 |
-| `post` | `SendMessageTimeout` 把 `WM_MOUSEMOVE/LBUTTONDOWN/UP` 发给点击点下最深的子窗口 | 窗口不能**完全**被盖住 |
+| `post` | `SendMessageTimeout` 把 `WM_MOUSEMOVE/LBUTTONDOWN/UP` 发给点击点下最深的子窗口 | 打字类操作（兑换码）仍需前台 |
 
 消息通道的三个坑（都实测过，写在 `wb/bot.py::post_click` 上方）：
 
@@ -112,8 +112,10 @@ docs/              文档：getting-started(快速开始) / architecture(架构)
    发给顶层窗口会被丢掉。
 2. **坐标要逐层换算**：顶层客户区包含标签栏/地址栏，把顶层 y 直接发给子窗口会偏移整个工具栏的高度
    （175% DPI 下偏 251px，x 恰好不变，很容易只看到「y 不准」）。
-3. **全遮失效**：窗口被其他窗口完全盖住时，Chromium 把页面判成不可见并丢掉鼠标消息
-   （全遮 0/1 次、半遮 1/1 次）。`post_click` 会先 `window_covered` 采样一遍并告警一次。
+3. **全遮的结论要分窗口**：Chromium **浏览器**窗口被完全盖住时会丢掉鼠标消息（全遮 0/1 次、
+   半遮 1/1 次），但**微信小游戏窗口**（`WeChatAppEx`）全遮时照样能点 —— 2026-12-15 实测：
+   全遮状态下点「闯关模式」进了关卡页，三次都成立。`post_click` 仍会 `window_covered` 采样，
+   全遮时告警一次（只是提示，不是故障）。
 
 切换前用 `tools/maint/probe_postclick.py` 点一下：只发一条消息、前后各截一帧比像素差，
 同时报光标/前台/可见度。离线回归靠 `tools/selftest/postclick_selftest.py`（自建不可见 Win32 窗口当靶子）。
