@@ -94,9 +94,17 @@ def predict(sc: kit.Screen, anchor, off: tuple[int, int], calib: tuple[int, int]
     return anchor[0] + dx, anchor[1] + dy
 
 
-def pick_near(sc: kit.Screen, tpl: str, pred, what: str, tol: float = NEAR_TOL):
-    """取离 pred 最近且在 tol 内的命中；都不够近就返回 None(绝不瞎猜坐标)。"""
-    hits = sc.find_all(tpl)
+def pick_near(sc: kit.Screen, tpl: str, pred, what: str, tol: float = NEAR_TOL,
+              max_hits: int = 12):
+    """取离 pred 最近且在 tol 内的命中；都不够近就返回 None(绝不瞎猜坐标)。
+
+    ⚠ 2026-12-16: max_hits 4→12。三张卡的「极难」页签同款，NMS 按**分数**从高到低
+      涂黑消耗配额 —— 4 个配额全被别的卡的页签占满，本卡那个(分数 0.941 排第 5)
+      根本进不了候选，于是「最近命中 370px > 60 → 放弃」→ 误报「点完仍验不到页签选中」
+      (logs/mtrap_20261216-092550.log，同一帧离线复匹配: 本卡页签 (757,307) 0.941 与预测
+      点 (756,308) 只差 1px，而 find_all 前 4 个全是别的卡)。
+    """
+    hits = sc.find_all(tpl, max_hits=max_hits)
     if not hits:
         log(f"{what}: 模板 {tpl} 未命中")
         return None
@@ -250,11 +258,43 @@ def run_or_dry(sc: kit.Screen, *, page_fn, pick_hard, pick_flash, one_round_fn) 
 
 def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
               flash_off, flash_calib, timeout: float = 480.0,
-              before_flash=None) -> bool:
+              before_flash=None, bag_retries: int = 1) -> bool:
+    """一轮闪击；被「背包已满」拦住时**清背包后重试**(2026-12-16)。
+
+    ⚠ 背包满(50x/500)时点「闪击」弹的是「背包已满」拦截层，闪击对话框永不来 ——
+      旧版干等 15s 后误报「未出现闪击对话框」，陨石陷阱/激光迷宫当天全挂
+      (logs/mtrap_20261216-092550.log / laser_20261216-092626.log，留证帧都是 502/500 弹窗)。
+      清包是收益动作(卖矿/合成)、零消耗，且清完游戏回首页 → 重新导航再点一次即可。
+    """
+    for attempt in range(bag_retries + 1):
+        r = _one_round_once(sc, title_tpl=title_tpl, dlg_tpl=dlg_tpl,
+                            flash_off=flash_off, flash_calib=flash_calib,
+                            timeout=timeout, before_flash=before_flash)
+        if r != "bag_full":
+            return bool(r)
+        if attempt >= bag_retries:
+            log("⚠ 清完背包仍被「背包已满」拦住 → 放弃本轮(留证)")
+            sc.shot("bag_full_still")
+            return False
+        if not kit.clear_bag_if_full(sc):
+            log("⚠ 背包清理未成功 → 放弃本轮(留证)")
+            sc.shot("bag_clear_fail")
+            return False
+        log("背包已清 → 重新导航到活动关卡页重试本轮")
+        kit.nap(1.0)
+    return False
+
+def _one_round_once(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
+                    flash_off, flash_calib, timeout: float = 480.0,
+                    before_flash=None) -> bool | str:
     """一轮闪击: 到卡页(+可选地先选难度) → 点闪击 → 对话框 → 点闪击 → 局内。
 
+    返回 True/False；被「背包已满」拦住时返回 "bag_full"(交给 one_round 清包重试)。
     before_flash: 可选回调(sc) -> bool，在点「闪击」前执行(如先点「极难」页签)。
     """
+    # 上一条用例留下的「背包已满」会盖住整页 → 先清掉再判层
+    if kit.clear_bag_if_full(sc):
+        log("开场清掉上一条遗留的「背包已满」→ 重新导航")
     p = page(sc, title_tpl, dlg_tpl)
     if p == "prompt":
         log("开局就见「次数已耗尽」→ 关掉，跳过(不算失败)")
@@ -288,6 +328,10 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
             go = find(sc, "mh_dlg_go")
             if na is not None or go is not None:
                 break
+            # ⚠ 2026-12-16: 背包已满时点「闪击」弹的是「背包已满」拦截层，不是闪击对话框
+            if find(sc, "bag_full") is not None:
+                log("⚠ 「背包已满」拦截了闪击对话框 → 交回上层清背包后重试")
+                return "bag_full"
             # ⚠ 体力不足时点「闪击」可能弹**体力补充弹窗**(stamina_free/弹窗X 在场):
             #   2026-10-12 批量实测(laser 52.6s 失败): 弹窗的橙键与闪击确认键同位,
             #   mh_dlg_go 假命中 0.97 不消失 → 干等超时误报「没进局」。识别它 →
@@ -353,6 +397,10 @@ def one_round(sc: kit.Screen, *, title_tpl: str, dlg_tpl: str,
                 sc.click(x, "关闭体力不足弹窗")
                 kit.nap(0.8)
             return True
+        # ⚠ 2026-12-16: 确认后弹「背包已满」= 本次未被放行(次数未扣) → 清包后重试
+        if find(sc, "bag_full") is not None:
+            log("⚠ 确认后弹「背包已满」(次数未扣) → 交回上层清背包后重试")
+            return "bag_full"
         kit.nap(1.0)
     if not entered:
         log("点了闪击但没进局(对话框/卡页还在) → 本轮失败(留证, 不算完成)")

@@ -231,9 +231,13 @@ def fight(sc: kit.Screen) -> tuple[bool, int, int]:
     return battle.fight(sc, out_of_battle, timeout=FIGHT_TIMEOUT, label="本轮闪击")
 
 
-def one_station(sc: kit.Screen, key: str) -> bool:
+def one_station(sc: kit.Screen, key: str) -> bool | str:
+    """一站闪击。被「背包已满」拦住时返回 "bag_full"（交给 run 清包后重试）。"""
     tpl, name = STATIONS[key]
     log(f"===== {name}空间站 ({tpl}) =====")
+    # 上一条用例留下的「背包已满」会盖住整页 → 先清掉再判层
+    if kit.clear_bag_if_full(sc):
+        log("开场清掉上一条遗留的「背包已满」→ 重新导航")
     if not goto_station(sc, key):
         return False
 
@@ -258,6 +262,13 @@ def one_station(sc: kit.Screen, key: str) -> bool:
         confirm = _find(sc, "boss_confirm_ok", 0.90)   # 0.90 排除装备UP弹窗那个绿键(0.898)
         if go is not None or na is not None or confirm is not None:
             break
+        # ⚠ 2026-12-16: 背包已满(50x/500)时点「出击」弹的是「背包已满」拦截层,
+        #   闪击/确认弹窗永不来 → 旧版干等 15s 后误报「未出现闪击/确认对话框」,
+        #   战机+装甲两站全挂(logs/bossmode_20261216-091154.log)。
+        if _find(sc, "bag_full") is not None:
+            log(f"{name}: ⚠ 「背包已满」拦截了闪击弹窗 → 清背包后重试本站")
+            sc.shot(f"bagfull_{key}")
+            return "bag_full"
         kit.nap(1.0)
     if na is not None:
         ok = _find(sc, "boss_confirm_ok", 0.90)
@@ -292,6 +303,11 @@ def one_station(sc: kit.Screen, key: str) -> bool:
         if _find(sc, "boss_flash") is None:
             started = True
             break
+        # 确认后弹「背包已满」= 本次未被放行(次数未扣) → 清包后重试本站
+        if _find(sc, "bag_full") is not None:
+            log(f"{name}: ⚠ 确认后弹「背包已满」(次数未扣) → 清背包后重试本站")
+            sc.shot(f"bagfull_{key}")
+            return "bag_full"
         kit.nap(0.8)
     if not started:
         log(f"{name}: 确认后仍在站内页 → 判定未进入战斗(次数已用尽?)，跳过")
@@ -322,7 +338,18 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
 
     ok: dict[str, bool] = {}
     for k in keys:
-        ok[k] = one_station(sc, k)
+        r = one_station(sc, k)
+        if r == "bag_full":
+            # 背包满 = 根本没打(次数未扣) → 清包后同站重试一次
+            if not kit.clear_bag_if_full(sc):
+                log(f"{STATIONS[k][1]}: 背包清理未成功 → 跳过本站(留证)")
+                sc.shot(f"bagclear_{k}")
+                ok[k] = False
+                continue
+            log("背包已清 → 重新导航重试本站")
+            kit.nap(1.0)
+            r = one_station(sc, k)
+        ok[k] = bool(r)
         kit.nap(1.1)
     log("汇总: " + ", ".join(f"{STATIONS[k][1]}={'完成' if v else '未完成'}" for k, v in ok.items()))
     return all(ok.values())

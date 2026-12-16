@@ -121,6 +121,14 @@ def goto_popup(sc: kit.Screen, idx: int) -> bool:
         while kit.now() < deadline:
             if popup_open(sc):
                 return True
+            # ⚠ 2026-12-16: 点体力入口后游戏会周期性弹「无尽限时小组赛」(无尽挑战赛自动弹窗),
+            #   它把体力弹窗与首页标志整个盖住 → 旧代码走「画面已不在首页但读不到弹窗」
+            #   直接放弃, 当天免费体力整条 code=1(logs/fs_20261216-083103.log,
+            #   留证帧 _fs_fs_fail_entry1.png 就是该弹窗)。
+            #   dismiss_group_popup 按当日状态点「立即参加」或 X(同一天不重复参加), 关掉再等。
+            if kit.dismiss_group_popup(sc):
+                log(f"第{idx}轮: 弹出「无尽挑战赛」自动弹窗 → 已处理，继续等体力弹窗")
+                continue
             kit.nap(0.5)
         if sc.dry:
             break

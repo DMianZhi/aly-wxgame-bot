@@ -448,6 +448,13 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     if reason == "max_rounds":
         log(f"⚠ 跑满 {rounds} 轮仍未清到目标（剩余 {remain}）")
         return False
+    if reason == "one_material_only":
+        # ⚠ 2026-12-16: 4★/5★ 材料的**每一行都只剩 1 个材料槽** = 材料真被上一轮清空用光了
+        #   (logs/cs2_20261216-095223.log: 起始 114 扫 6 轮到 24 后，4★/5★ 全耗尽)。
+        #   这不是用例坏了 —— 面板上已没有「掉 2 个材料」的行可扫，再扫会掉到 10 以下。
+        #   记「材料耗尽、清到当前能做到为止」为正常结束（必须真扫过才算）。
+        log(f"⚠ 材料已耗尽（4★/5★ 每行都只剩 1 个材料槽）→ 剩余 {remain} 点无法继续清空")
+        return ok > 0
     if remain < TARGET_LO:
         log(f"⚠ 剩余 {remain} 低于下限（本轮整跳 10/15，无法更细）")
         return ok > 0

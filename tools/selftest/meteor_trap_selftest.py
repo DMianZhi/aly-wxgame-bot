@@ -31,6 +31,7 @@ from tools.cases import meteor_trap as mt  # noqa: E402
 
 ACT = "_mt_actpage_full.png"        # 活动关卡页真帧(三张卡)
 DLG = "_mt3_mt_dialog.png"          # 陨石陷阱闪击对话框真帧(只开未确认)
+BAGFULL = "_mtrap_nodialog.png"     # 真帧(2026-12-16 实跑留证): 点闪击后弹「背包已满 502/500」
 
 # 金标准(帧坐标 = 客户区坐标, 812x1518, 容差 ±8):
 C_FLASH = (564, 588)                # 卡1橙「闪击」(实测橙块中心)
@@ -110,6 +111,22 @@ def case_dry(rp):
     return good, f"dry run={ok} 点击={rp.real_clicks}(期望空) 写盘={rp.shots}(期望空)"
 
 
+def case_bag_full(rp):
+    """⑦ 点闪击弹「背包已满」→ 必须交回 'bag_full'（清包重试由 one_round 负责）。
+
+    ⚠ 2026-12-16 实跑：背包满时点「闪击」弹的是「背包已满」拦截层，不是闪击对话框。
+      旧代码只认 mh_dlg_go/boss_noattempts → 干等 DIALOG_WAIT(15s) 后误报
+      「未出现闪击对话框」code=1（logs/mtrap_20261216-092550.log，
+      三张卡的留证帧全是同一张 502/500 弹窗）。
+    帧序列: 活动页(点极难) → 活动页(点闪击) → 背包已满。
+    """
+    sc = kit.open_screen(dry=False, th=mt.TH, prefix="mtrap_")
+    from wb import actcard
+    r = actcard._one_round_once(sc, title_tpl=mt.TITLE_TPL, dlg_tpl=mt.DLG_TPL,
+                                flash_off=mt.FLASH_OFF, flash_calib=mt.CALIB,
+                                timeout=mt.FIGHT_TIMEOUT, before_flash=mt.click_hard)
+    return r == "bag_full", f"_one_round_once={r!r} (期望 'bag_full') 点击={rp.real_clicks}"
+
 def case_lock(_rp):
     """⑥ 并发锁互斥。"""
     name = "meteor_trap_selftest_probe"
@@ -128,6 +145,7 @@ SCENES = [
     ("④跨卡不串台(ys_title vs 卡2/卡3)", [ACT], case_no_cross),
     ("⑤dry 零点击零写盘", [ACT], case_dry),
     ("⑥并发锁互斥", [ACT], case_lock),
+    ("⑦背包已满拦截闪击对话框", [ACT, ACT, BAGFULL], case_bag_full),
 ]
 
 

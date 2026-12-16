@@ -207,6 +207,29 @@ def close_stamina_popup(sc: Screen, *, retries: int = 2, settle: float = 0.7) ->
     return clicked
 
 
+# ⚠ 2026-12-16 新增: 「背包已满 50x/500」拦截层。
+#   实况(2026-12-16 晨跑): 背包满时点「闪击」/转盘中心键都**不会**走正常流程 ——
+#   弹的是「背包已满」拦截层，而三个闪击用例(boss_mode / laser_maze / meteor_trap)
+#   和 free_turn 只认各自的对话框 → 干等 15~40s 全部 code=1
+#   (logs/mtrap_20261216-092550.log / laser_20261216-092626.log / bossmode_20261216-091154.log /
+#    turn_20261216-092832.log，四张留证帧是同一张 502/500 弹窗)。
+#   清包是**收益动作**(卖矿/合成)，不消耗体力与次数 → 用例里可以直接跑，跑完回首页。
+BAG_FULL = "bag_full"          # 「背包已满」大弹窗标题条
+
+def clear_bag_if_full(sc: Screen, *, dry: bool | None = None) -> bool:
+    """「背包已满」弹窗在场 → 跑仓库三步清理。返回是否真的清过。
+
+    调用方约定: 清完游戏会回**首页**，原来所在的面板/卡页都会丢 → 必须重新导航。
+    ⚠ 延迟导入 tools.cases.clear_bag: 它反向 import wb.kit，模块级导入会循环。
+    """
+    if sc.find(BAG_FULL) is None:
+        return False
+    from tools.cases.clear_bag import clear_if_full      # noqa: PLC0415  延迟导入防循环
+    log("⚠ 检出「背包已满」→ 自动清背包(仓库三步)")
+    st = clear_if_full(sc.rect, log, dry=sc.dry if dry is None else dry)
+    log(f"背包清理结果: {st}")
+    return st == "ok"
+
 GROUP_POPUP_JOIN = "grp_join"   # 首页常显弹窗「无尽挑战赛」的「立即参加」（黄键）
 GROUP_POPUP_X = "grp_x"         # 其右上角 X（等同「稍后参与」，不花钱、不消耗次数）
 GROUP_POPUP_LATER = "grp_later" # 其左下「稍后参与」

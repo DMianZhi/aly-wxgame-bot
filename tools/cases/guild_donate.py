@@ -213,6 +213,15 @@ def enter_donate(sc: kit.Screen) -> bool:
             # ⚠ 2026-10-22（批量跑实测）: 回首页后游戏会**自动弹**「无尽限时小组赛」，
             #   半透明遮罩把首页标志 stage_btn 压到 0.49（nav_home 仍 0.96）→ 判层变 '?'。
             #   旧版对 UNKNOWN 没有任何分支 → 循环空转 4 次直接「进捐献页失败」。
+            # ⚠ 2026-12-16: 同一活动的**结算排行页**(页标「无尽限时小组赛」+ 页底「领取奖励」)
+            #   既不是弹窗也不是首页, 没有任何返回键 → 必须点「领取奖励」离页, 否则
+            #   dismiss_group_popup 判否 → 「回不到首页」中止(logs/guild_20261216-093126.log,
+            #   留证帧 _guild_fail_unknown.png 就是该页)。
+            if kit.claim_group_rank(sc):
+                log("检出「无尽限时小组赛」结算页 → 点「领取奖励」离开后重判")
+                st = wait_state(sc, HOME, timeout=PAGE_WAIT)
+                log(f"  → {st}")
+                continue
             if kit.dismiss_group_popup(sc):
                 log("发现首页活动弹窗（无尽限时小组赛）→ 先关掉")
                 st = wait_state(sc, HOME, timeout=PAGE_WAIT)

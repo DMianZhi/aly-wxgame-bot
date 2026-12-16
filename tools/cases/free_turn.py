@@ -25,7 +25,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from wb import kit  # noqa: E402
 from wb.kit import log  # noqa: E402
-from tools.cases.clear_bag import clear_if_full  # noqa: E402   # 背包满自动清理
 
 # ⚠ 2026-11-20 用户反馈: 批量任务一天跑多轮，本用例每轮都"完成 1 次"，白扣钻石
 #   (免费只有每日 1 次，之后每次点击都按 30💎 扣)。模板护栏挡不住游戏回弹免费态 →
@@ -113,8 +112,11 @@ def goto_turn_page(sc: kit.Screen) -> bool:
     return ok
 
 
-def claim_if_any(sc: kit.Screen, timeout: float = FLOW_TIMEOUT) -> bool:
-    """等「恭喜获得」→ 点领取（顺带兜住跳过卡弹窗/看广告形态）。返回是否领到。"""
+def claim_if_any(sc: kit.Screen, timeout: float = FLOW_TIMEOUT) -> str:
+    """等「恭喜获得」→ 点领取（顺带兜住跳过卡弹窗/看广告形态）。
+
+    返回 'ok' | 'bag_full'(背包满拦截) | 'fail'。
+    """
     # 2026-12-02: blind=False —— 免费抽奖没有广告层，轮盘结果弹层若 claim 模板失配，
     #   固定位盲点 (w-60,131) 正好落在弹层右上 X 上，会把没领的奖励弹层直接关掉
     #   (logs/turn_20261202-100633.log: 盲点后果然回到免费态、剩余次数仍是 10)。
@@ -122,14 +124,16 @@ def claim_if_any(sc: kit.Screen, timeout: float = FLOW_TIMEOUT) -> bool:
     r = kit.ad_flow(sc, page="turn_refresh", timeout=timeout, blind=False)
     if r == "timeout":
         # 2026-10-11 实测: 背包满时转盘奖励发不出 → 弹「背包已满」拦截层,
-        # 「恭喜获得」永不来(免费次数已耗)。识别它 → 清背包+收干净弹层, 如实报失败。
+        # 「恭喜获得」永不来(免费次数已耗)。
+        # ⚠ 2026-12-16: 旧版只清包**不重试**, 当天直接 code=1
+        #   (logs/turn_20261216-092832.log 留证帧 504/500)。现交回上层清包后重试一轮 ——
+        #   免费次数若真已耗掉, probe_center 会读到付费态并保守放弃, 不会白扣钻石。
         if sc.find("bag_full") is not None:
-            log("⚠ 「背包已满」拦截了转盘奖励(恭喜弹窗不会来) → 清理背包再收工")
-            clear_if_full(sc.rect, log, dry=sc.dry)
-        else:
-            log("未等到「恭喜获得」/未点到领取")
-        return False
-    return True
+            log("⚠ 「背包已满」拦截了转盘奖励(恭喜弹窗不会来) → 交回上层清背包后重试")
+            return "bag_full"
+        log("未等到「恭喜获得」/未点到领取")
+        return "fail"
+    return "ok"
 
 
 def probe_center(sc: kit.Screen):
@@ -155,8 +159,11 @@ def probe_center(sc: kit.Screen):
         kit.nap(0.3)
     return best["turn_daily"], best["turn_paid"]
 
-def one_turn(sc: kit.Screen) -> bool:
-    """一轮抽奖。返回是否真的把免费次数用掉。"""
+def one_turn(sc: kit.Screen, *, bag_retried: bool = False) -> bool:
+    """一轮抽奖。返回是否真的把免费次数用掉。
+
+    被「背包已满」拦住时清背包 → 重进转盘页重试一轮(bag_retried 防死循环)。
+    """
     daily, paid = probe_center(sc)
     log(f"中心键: turn_daily={'%.3f' % daily[2] if daily else None}  "
         f"turn_paid={'%.3f' % paid[2] if paid else None}")
@@ -175,7 +182,22 @@ def one_turn(sc: kit.Screen) -> bool:
         return True
 
     sc.click(daily, "中心键·每日首次免费")
-    if not claim_if_any(sc):
+    res = claim_if_any(sc)
+    if res == "bag_full":
+        if bag_retried:
+            log("清完背包仍被「背包已满」拦住 → 收工(留证)")
+            sc.shot("turn_bag_full_still")
+            return False
+        if not kit.clear_bag_if_full(sc):
+            log("背包清理未成功 → 收工(留证)")
+            sc.shot("turn_bag_clear_fail")
+            return False
+        log("背包已清 → 重新进转盘页重试一轮")
+        if not goto_turn_page(sc):
+            return False
+        kit.nap(0.8)
+        return one_turn(sc, bag_retried=True)
+    if res == "fail":
         sc.shot("turn_fail_noclaim")
         return False
 
