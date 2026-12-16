@@ -110,8 +110,11 @@ def case_beacon_states(rp):
 def case_full_flow(rp):
     """③ 全链路 10 点金标准。"""
     ok = ss.run(_sc(), kit.Args(times=1))
-    expect = [C_STAGE, C_STAIR, C_ENTRY, C_CLAIM5, C_GIFT, C_CLOSE, C_BEACON, C_GIFT,
-              C_BACK1, C_BACK2]
+    # ⚠ 2026-12-16 顺序改了: 免费动作(×5 装置)先做, 消耗动作(领5次)后做 ——
+    #   旧顺序下领完 5 次、关掉面板后装置会消失, 装置奖励被漏领
+    #   (logs/star_20261216-095029.log)。
+    expect = [C_STAGE, C_STAIR, C_BEACON, C_GIFT, C_ENTRY, C_CLAIM5, C_GIFT,
+              C_CLOSE, C_BACK1, C_BACK2]
     clicks_ok = st.check_clicks("全链路", rp.real_clicks, expect)
     n_gift = sum(1 for c in rp.real_clicks
                  if abs(c[0] - C_GIFT[0]) <= 6 and abs(c[1] - C_GIFT[1]) <= 6)
@@ -134,8 +137,8 @@ def case_nocontent(rp):
 def case_retry_limit(rp):
     """⑤ ×5 装置丢点击重试到上限 → 报失败 + 留证。"""
     ok = ss.run(_sc(), kit.Args(times=1))
-    expect = [C_ENTRY, C_CLAIM5, C_GIFT, C_CLOSE, C_BEACON, C_BEACON, C_BEACON,
-              C_BACK1, C_BACK2]
+    # 2026-12-16 顺序改后: 点装置 → 弹恭喜获得 → 领取 → 装置仍在(重试) ×3 轮到上限
+    expect = [C_BEACON, C_GIFT, C_BEACON, C_GIFT, C_BEACON, C_GIFT, C_BACK1, C_BACK2]
     clicks_ok = st.check_clicks("装置丢点击重试", rp.real_clicks, expect)
     shot_ok = [s for s in rp.shots if "fail_beacon_noluck" in s]
     print(f"[{'ok  ' if shot_ok else '!!  '}] 失败留证截图 {rp.shots}")
@@ -174,7 +177,7 @@ SCENES = [
      [HOME, STAGE, STAIR, PANEL, GIFT1, PANEL, CLAIM, GIFT2, STAIR, STAGE, HOME], case_full_flow),
     ("领5次计数未变→不重试(防重复消耗)", [STAIR, PANEL, PANEL, STAIR, STAGE, HOME, HOME], case_nocontent),
     ("×5装置丢点击重试到上限→报失败",
-     [CLAIM, PANEL, GIFT1, PANEL, CLAIM, CLAIM, CLAIM, CLAIM, STAGE, HOME], case_retry_limit),
+     [CLAIM, GIFT2, CLAIM, GIFT2, CLAIM, GIFT2, CLAIM, STAGE, HOME], case_retry_limit),
     ("未知页中止(零点击)", [UNKNOWN], case_unknown),
     ("dry 零点击零写盘", [STAIR], case_dry),
     ("并发锁互斥", [STAIR], case_lock),

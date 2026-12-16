@@ -136,14 +136,30 @@ def claim_gift(sc: kit.Screen, tries: int = 3) -> bool:
 
 
 def close_panel(sc: kit.Screen) -> bool:
-    """关掉逐星补给面板（右上 X）→ 回逐星长阶页。"""
+    """关掉逐星补给面板（右上 X）→ 回逐星长阶页。
+
+    ⚠ 2026-12-16: 不能只等 state()==STAIR —— 面板是**半透明压暗**，底下的 ss_entry
+      在面板帧上依然 0.97 命中（见文件头「逐星补给面板是半透明压暗」），
+      所以 wait_state(STAIR) 会在面板**还没关掉**时就返回 → 紧接着 find(ss_beacon)
+      抓到被遮罩压暗的帧 → ×5 装置不满闸门 → 误判「今日已领」。
+      现等「ss_claim5 真的消失」(面板收掉、淡出动画过完) 再返回。
+    """
     x = sc.find("ss_close", TH_CLOSE)
     if x is None:
         log("面板上找不到右上 X(ss_close)")
         sc.shot("fail_close")
         return False
     sc.click(x, "关闭补给面板")
-    return wait_state(sc, STAIR, BACK_WAIT) == STAIR
+    end = kit.time.time() + BACK_WAIT
+    while kit.time.time() < end:
+        if sc.find("ss_claim5", TH_BTN) is None:
+            kit.nap(0.6)                    # 淡出动画：再确认一拍才算真关掉
+            if sc.find("ss_claim5", TH_BTN) is None:
+                return state(sc) == STAIR
+        kit.nap(0.6)
+    log("面板没关掉（ss_claim5 仍在）")
+    sc.shot("fail_close_panel_stuck")
+    return False
 
 
 def enter_stair(sc: kit.Screen) -> bool:
@@ -258,7 +274,14 @@ def claim_beacon(sc: kit.Screen) -> tuple[str, bool]:
     for attempt in range(1, CLICK_TRIES + 1):
         b = sc.find("ss_beacon", TH_BEACON)
         if b is None:
-            return ("absent", False) if attempt == 1 else ("gone_no_gift", False)
+            # ⚠ 2026-12-16: 页面刚切进来 / 面板刚关时 ×5 装置可能还没渲染出来 ——
+            #   单帧判「不在」= 「今日已领」会直接漏领(09:50 那次就是 1 秒内判死的)。
+            #   等一拍再判，仍不在才算真的已领。
+            if attempt == 1:
+                kit.nap(1.2)
+                b = sc.find("ss_beacon", TH_BEACON)
+            if b is None:
+                return ("absent", False) if attempt == 1 else ("gone_no_gift", False)
         where = "" if attempt == 1 else f"(第 {attempt} 次)"
         sc.click(b, f"×5装置(逐星信标){where}")
         if wait_state(sc, GIFT, GIFT_WAIT) == GIFT:
@@ -306,7 +329,24 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     log("逐星长阶页就绪 | ×5装置: "
         + ("可领" if sc.find("ss_beacon", TH_BEACON) else "不在(今日已领)"))
 
-    # ---- 第一段: 逐星补给 领5次（消耗动作，默认 1 次，失败不重试）----
+    # ---- 第一段: ×5 逐星信标（**免费、幂等**，必须先领）----
+    # ⚠ 2026-12-16 顺序修正: 旧版先做「领5次」(消耗 50 信标) 再领 ×5 装置 ——
+    #   实跑 logs/star_20261216-095029.log 的病根: 进页面时装置「可领」，
+    #   领完 5 次、关掉面板后装置就没了 → 判「今日已领」跳过，**装置奖励被漏掉**
+    #   (用户反馈「经常没有领取」)。免费动作先做，消耗动作刷不刷新装置状态都不会漏。
+    log("×5 装置 领逐星信标")
+    why, got_beacon = claim_beacon(sc)
+    if why == "absent":
+        log("  ×5 装置不在 → 今日已领，跳过")
+    elif got_beacon:
+        log("  ✓ 已领取逐星信标×5")
+    else:
+        log(f"  异常停止: {why}")
+        sc.shot(f"fail_beacon_{why}")
+        kit.goto_home(sc)
+        return False
+
+    # ---- 第二段: 逐星补给 领5次（消耗动作，默认 1 次，失败不重试）----
     rounds = max(1, args.n_times(1))
     log(f"逐星补给 领5次 × {rounds}（每次 50 逐星信标，共 {rounds * 50}）")
     if not open_supply(sc):
@@ -331,30 +371,19 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         break
     log(f"领5次完成 {done}/{rounds} 次")
 
-    # ---- 第二段: ×5 逐星信标（免费，可重试）----
+    # ---- 收尾 ----
+    # ⚠ 面板是半透明压暗（stage_btn 仍命中）→ 不先关掉，goto_home 会先把点击花在
+    #   面板上（实跑 11:48 连点 3 次「返回」才回首页），且面板可能被留在首页连坐下一条。
     if state(sc) == PANEL:
         if not close_panel(sc):
             log("关面板失败")
             sc.shot("fail_close_panel")
             kit.goto_home(sc)
             return False
-    log("×5 装置 领逐星信标")
-    why, got_beacon = claim_beacon(sc)
-    if why == "absent":
-        log("  ×5 装置不在 → 今日已领，跳过")
-    elif got_beacon:
-        log("  ✓ 已领取逐星信标×5")
-    else:
-        log(f"  异常停止: {why}")
-        sc.shot(f"fail_beacon_{why}")
-        kit.goto_home(sc)
-        return False
-
-    # ---- 收尾 ----
     ok = kit.goto_home(sc)
     log("收尾" + ("完成(已回首页)" if ok else "未确认回到首页，见日志"))
-    # 领5次一次都没成 = 目标没达成（真异常已提前返回）
-    return ok and done >= 1
+    # 两段都空手 = 目标没达成（真异常已提前返回）
+    return ok and (done >= 1 or got_beacon)
 
 
 if __name__ == "__main__":
