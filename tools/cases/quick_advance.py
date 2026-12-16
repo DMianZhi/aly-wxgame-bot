@@ -530,6 +530,28 @@ def _pdigit_score(glyph, tpl) -> float:
     return float(cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0][0])
 
 
+def _count_holes(g: np.ndarray) -> int:
+    """字形里的**闭合洞**个数(8 是 2, 0/6/9 是 1, 1/2/3/5/7 是 0)。
+
+    2026-12-16 真帧实测: 8 的字模缺失时, 「8」在 {6,3,5,0,9} 里最好的只有 0.657、
+    次好 0.632(比值 1.04 < PDIG_RATIO 1.25) → 判「像但不确定」返回 None → 整行误杀
+    (用户: 「明明是 3、8, 却说没有大于 2」)。洞数是**拓扑特征**, 与渲染/缩放/字体粗细
+    无关, 且 2 洞在 0~9 里**只有 8** —— 用它当快判, 任何版本字模缺 8 都不会再挂。
+    """
+    if g.size == 0:
+        return 0
+    inv = (g <= 127).astype(np.uint8)
+    n, _lab, st, _c = cv2.connectedComponentsWithStats(inv, 4)
+    h, w = g.shape[:2]
+    holes = 0
+    for k in range(1, n):
+        x, y, ww, hh, _ar = st[k]
+        if x <= 1 or y <= 1 or x + ww >= w - 1 or y + hh >= h - 1:
+            continue          # 贴边的白底/外框不算洞
+        holes += 1
+    return holes
+
+
 def panel_count(sc: kit.Screen, i: int, img) -> int | None:
     """读 ± 面板第 i 列数字牌的**真持有数**(读不出返回 None)。
 
@@ -560,6 +582,9 @@ def panel_count(sc: kit.Screen, i: int, img) -> int | None:
         return 10
     a, b, ww, hh = gs[0]
     g = (m[b:b + hh, a:a + ww] * 255).astype(np.uint8)
+    # ★ 拓扑快判: 2 个洞 = 8(0~9 里唯一) —— 不依赖字模, 缺 qa_pdig8.png 也不会误判
+    if _count_holes(g) == 2:
+        return 8
     ranked = sorted(((_pdigit_score(g, t), v) for v, t in _pdig_templates().items()),
                     reverse=True)
     if not ranked:
