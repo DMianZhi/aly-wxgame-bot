@@ -87,6 +87,8 @@ COST_IOU = 0.70           # 闸门门限。实测: 真帧 5538(2026-12-15 重裁
 #     真帧 5538 实测 0.7855 必须通过；而**只差一位**(5536)IoU 掉到 ~0.55 → 0.72 仍安全。
 #     （试过 bbox 归一化后再比：反而降到 0.72，因为金币图标被算进 bbox → 弃用）
 # (字模取自 814 宽旧帧, 缩放后仍有差异); 不符价的帧远低于此。
+DETAIL_OPEN_TRIES = 3     # 点行主图进详情页的重试上限(见 _open_detail)
+DETAIL_OPEN_POLL = 8      # 每次点击后的轮询次数(0.5s 一拍 = 4s)
 COST_TRIES = 3            # 闸门读数次数: 转场/弹层没散干净时单帧会读塌(实测 0.035) →
 #   等一拍重读, 只为减少「误拦」; 读多少次都低于门限才算「不是 5538」。
 COST_RECT = (379, 810, 116, 30)   # 详情页「消耗资源」金币数字(基准坐标)
@@ -1380,6 +1382,26 @@ def to_list(sc: kit.Screen, tab: str, label: str) -> bool:
 
 # ----------------------------------------------------------------- 主流程
 
+def _open_detail(sc: kit.Screen, x: int, y: int, label: str) -> bool:
+    """点行主图进详情页；点击被游戏**丢掉**时补点。
+
+    ⚠ 2026-12-16 实跑(18:25)踩到: 点 y=1155 后只等 NAP_OPEN=1.2s 就判
+      「点开后不是详情页」→ 停手(整个页签 0 次进阶, 用户口径「什么都没进阶成功」)。
+      同一条命令手动点一次、等 0.8s 就进了 DETAIL —— 说明是**丢点击**, 不是打不开。
+      input_mode=post(消息点击)本来就**会**丢点击, 单次点击 + 固定 nap 是脆判据。
+      修法: 轮询「列表标题 qa_title 是否消失」(单模板, 快) —— 消失才验详情页;
+      **仍是列表**才补点下一发(避免点两下进两层); 落到别的页面(弹窗等)不硬闯。
+    """
+    for t in range(DETAIL_OPEN_TRIES):
+        sc.click_at(x, y, f"该行主图(页签「{label}」)" + ("" if t == 0 else f"·重试{t + 1}"))
+        for _ in range(DETAIL_OPEN_POLL):
+            kit.nap(0.5)
+            if sc.find("qa_title") is None:      # 列表标题已消失 → 页面确实变了
+                return page(sc) == DETAIL
+        log(f"  点主图后 {DETAIL_OPEN_POLL * 0.5:.1f}s 仍是列表页 → 点击被丢, 重试")
+    return False
+
+
 def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
     """处理一个页签: 反复「进列表 → 挑一行 → 榨干 → X 回背包」直到没有未处理的绿装行。"""
     n = 0
@@ -1395,9 +1417,7 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
             break
         visited.append(row_sig(sc, y))
         x = _bot.ref_rect_to_client(ROW_ICON_X, 0, 1, 1, sc.w, sc.h)[0]
-        sc.click_at(x, y, f"该行主图(页签「{label}」)")
-        kit.nap(NAP_OPEN)
-        if page(sc) != DETAIL:
+        if not _open_detail(sc, x, y, label):
             log("⚠ 点开后不是详情页 → 停手(留证)")
             sc.shot("fail_detail")
             break
