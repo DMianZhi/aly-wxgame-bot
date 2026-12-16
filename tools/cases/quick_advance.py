@@ -485,6 +485,15 @@ def drain_slot(sc: kit.Screen, i: int) -> int:
             return n if n is not None else 10  # 盲清成功但初读不出 → 报 10(=「两位数」口径):
             # 绝不能报 1, 否则绿槽会被下游「<2 收手」误杀(18 件的绿槽正该继续榨)
         # 读出余量 → 下一轮按余量补点
+    if got is None:
+        # ⚠ 2026-12-16: 数字牌**字模缺失**(templates/ 里 qa_pdig8.png 就没有)时，
+        #   任何「8」都读不出 → 6 轮盲点后仍 None。96 下连点早把槽清空了，
+        #   再报 -1 会让整行白白收手(用户口径「明明是 3、8，却说没有大于 2」)。
+        #   兜底: 按两位数口径返回 10，让下游「绿槽 +2」用**「+」的可用态**复核 ——
+        #   真空槽时 +1 后「+」立刻变灰 → pcount<2 → 照样安全收手, 不会白点进阶。
+        log(f"⚠ 第{i + 1}槽 盲点 {6 * BATCH} 下后仍读不出(字模缺) → 按两位数兜底, "
+            f"交「+」可用态复核")
+        return 10
     log(f"⚠ 第{i + 1}槽 盲点 {6 * BATCH} 下后复读仍非 0(={got}) → 本行收手(不进阶)")
     return -1
 
@@ -1195,7 +1204,12 @@ def refine_row(sc: kit.Screen) -> int:
         # 只挑「读数 ≥2」的绿槽继续; 全部 <2 才收手。
         #   旧逻辑是「任一绿槽 <2 就整行放弃」—— 真机实测(2026-11-23 副武器)
         #   一行同时有 绿1件 / 绿3件 两列, 旧逻辑直接收手, 把明明能榨的行扔掉。
-        usable = [i for i in cols if read.get(i) is not None and read[i] >= 2]
+        # ⚠ 2026-12-16 实跑(22:47)病根: 绿槽2 读到 8 件，却因**字模缺 qa_pdig8.png**
+        #   读成 None → 旧判据 `read[i] is not None` 把「读不出」当「不足 2 件」→ 整行收手,
+        #   用户口径「明明是 3、8，却说没有大于 2」。None 的语义是**不知道**, 不是 0/1。
+        #   现把 None 也纳进 usable(交给 drain_slot 的盲点+复读兜底): 真空槽盲点是无害
+        #   no-op, 误杀一行才是真损失。
+        usable = [i for i in cols if read.get(i) is None or read[i] >= 2]
         if not usable:
             log(f"⚠ 绿槽数字牌均<2(读数 { {i + 1: read.get(i) for i in cols} }) "
                 f"→ 一下「−」都不点, 关面板收手(不点进阶)")
