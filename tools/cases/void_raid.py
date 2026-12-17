@@ -9,17 +9,19 @@
     → 回到虚空讨伐页(只回上一级, **不回首页**) → 重复集结/加入/准备, 最多 5 轮
 
 局内(~1s 一决策, 全部判据共用一帧):
-    ① 开局把战机拉到中间下方(初始位置不固定: cr_ship 模板找, 找不到按相对拖拽兜底)
+    ① 开局摆位: **只横移/上移, 绝不往下拖**(2026-12-17 用户口径, 见 _enter_position)
     ② 特殊技能: 左下**上下两个技能框**(cr_skill_empty 定位槽位), 框内亮起(灰度均值>60)
        = 获取到 → 立刻点该框释放
-    ③ 护盾技能: 右下角圆钮 —— **只在导弹来袭**(中屏红色密度爆表)时才放,
+    ③ 护盾技能: 右下角圆钮 —— **遇到危险就放**(2026-12-17 用户口径):
+       中屏弹幕爆表(红色密度≥10) 或 **弹幕压到战机周围**(机周密度≥3) 都算危险,
        5.2s 冷却期间不重复点; 左下角爆弹(826 计数钮)绝不碰
     ④ 队友阵亡: 「救援中」标记(cr_rescue) → 把战机拖到标记下方(贴近复活)
     ⑤ 结算: cr_done 挑战完成 → 退出队伍(cr_exit_team→cr_ok) → 回虚空讨伐页收工
 
-⚠ 战机位移是**相对拖拽**(雷霆战机系: 按住任意处拖动即移动战机) → 复活靠近时
-  从「战机当前位置」拖向目标点, 起点必须落在战机上; 战机模板找不到时退而上次
-  已知位置, 再退而中间下方。
+⚠ 战机位移是**相对拖拽**(雷霆战机系: 按住任意处拖动即移动战机) → 位移 = 目标 - 起点,
+  起点必须落在此刻真实的战机上。**看不到战机就本拍不拖**(等下一拍重查) —— 用固定点
+  当起点 = 每拍按同一个偏差偏移, 实跑 08:28 连 3 拍各向下 90px, 屏幕上就是「一直往
+  下方拖动」。单次位移还截断到 MOVE_MAX_STEP, 起点偏一点也不会甩飞。
 ⚠ 槽位判据用**亮度**不用模板分: 空框是半透明深底(灰度 22~35), 填充后是白光/黄弹
   (104~255), 中间隔 3 倍; 模板分在动态背景上 0.52~0.94 摆动, 不可用。
 ⚠ 房间/队伍列表是压在虚空讨伐页上的**面板**(右上 X = cr_x, 阈值 0.92 ——
@@ -80,7 +82,15 @@ BACK_SLOT = (727, 1448)     # 底部「返回」通用槽位(虚空裂隙链同�
 
 SKILL_PERIOD = 5.2          # 普通技能冷却节拍
 SKILL_FIRST = 3.0           # 开场动画 3s 内点是空点
-RED_MASS_TH = 10.0          # 中屏红色导弹密度阈值(0~100 口径)
+RED_MASS_TH = 10.0          # 中屏红色导弹密度「爆表」阈值(0~100 口径, 实测 0.8~12.8)
+DANGER_NEAR_TH = 3.0        # 战机**周围**红色密度 → 弹幕已经压到脸上(危险)
+DANGER_BOX_W = 460          # 机周检测框: 横向宽(基准 px)
+DANGER_BOX_H = 300          # 机周检测框: 战机上方高度(基准 px)
+DANGER_LOG_EVERY = 10.0     # 危险读数落日志的最小间隔(秒) —— 供下次实跑标定阈值
+NUDGE_X = 28                # 开局预动: 纯横向轻推(基准 px), 纵向不动
+MOVE_DEADZONE = 12          # 位移小于它就不拖(避免无意义拖拽)
+MOVE_MAX_STEP = 160         # 单次拖拽最大位移(基准 px): 相对拖拽按起点算, 截断防甩飞
+RESCUE_DY = 90              # 救援: 停在标记下方这么多(基准 px)
 TICK = 1.0                  # 决策节拍: 每秒一次
 WAIT_HOST = 60              # 等房主出击的最长秒数(面板收起前)
 RAID_HANDOVER = 120         # 出击后过渡期预算(三选一/加载 → 进局)
@@ -102,12 +112,42 @@ RED_LO = np.array((0, 150, 150), np.uint8)
 RED_HI = np.array((12, 255, 255), np.uint8)
 
 
+def _red_density(roi) -> float:
+    """一块 ROI 内的红色像素密度(0~100)。"""
+    if roi is None or roi.size == 0 or roi.shape[0] < 4 or roi.shape[1] < 4:
+        return 0.0
+    m = cv2.inRange(cv2.cvtColor(roi, cv2.COLOR_BGR2HSV), RED_LO, RED_HI)
+    return float(m.mean()) * 100 / 255
+
+
 def _red_mass(img) -> float:
     """中屏红色像素密度(0~100): 导弹弹幕越密越高。实测 0.8~12.8 摆动。"""
     h = img.shape[0]
-    mid = img[int(h * 0.20):int(h * 0.72)]
-    m = cv2.inRange(cv2.cvtColor(mid, cv2.COLOR_BGR2HSV), RED_LO, RED_HI)
-    return float(m.mean()) * 100 / 255
+    return _red_density(img[int(h * 0.20):int(h * 0.72)])
+
+
+def _danger(img, ship_ref, w: int, h: int) -> tuple[bool, str]:
+    """危险判定 → (是否危险, 读数说明)。危险 = 该放护盾技能了。
+
+    2026-12-17 用户口径「遇到危险要点击技能」。旧版只有中屏红色密度 ≥10 才放,
+    而实跑实测区间是 0.8~12.8 —— 10 几乎就是上限, 两场实跑**一次都没触发**,
+    护盾全程没放。现在加**机周**判据: 以战机当前位置为中心取一块竖框(上方
+    DANGER_BOX_H 高), 弹幕压进来就放 —— 远处弹幕不关我的事, 压到脸上才是危险。
+    """
+    red = _red_mass(img)
+    if red >= RED_MASS_TH:
+        return True, f"中屏弹幕爆表 {red:.1f}≥{RED_MASS_TH}"
+    if ship_ref is None:
+        return False, f"中屏 {red:.1f} / 机周 n/a(战机不可见)"
+    sx = ship_ref[0] * w / REF[0]
+    sy = ship_ref[1] * h / REF[1]
+    bw, bh = DANGER_BOX_W * w / REF[0], DANGER_BOX_H * h / REF[1]
+    x0, x1 = int(sx - bw / 2), int(sx + bw / 2)
+    y0, y1 = int(sy - bh), int(sy + 40 * h / REF[1])
+    near = _red_density(img[max(0, y0):max(0, y1), max(0, x0):max(0, x1)])
+    if near >= DANGER_NEAR_TH:
+        return True, f"机周弹幕 {near:.1f}≥{DANGER_NEAR_TH}(中屏 {red:.1f})"
+    return False, f"中屏 {red:.1f} / 机周 {near:.1f}"
 
 
 def _slot_filled(img, tl_client, wh_client) -> bool:
@@ -159,35 +199,73 @@ def _anchor_slots(sc: kit.Screen):
     return [(up, wh), ((up[0], up[1] + int(SLOT_GAP * h / REF[1])), wh)]
 
 
-def _find_ship(sc: kit.Screen):
-    """找自己的战机(基准坐标); 找不到返回 None。"""
-    hit = sc.find(SHIP_TPL, TH_SHIP)
+def _find_ship(sc: kit.Screen, img=None):
+    """找自己的战机(基准坐标); 找不到返回 None。
+
+    img 传入时复用当前帧(局内每拍已经截了一张) —— 省一次全屏匹配。
+    """
+    hit = (bot.find_on_frame(img, SHIP_TPL, TH_SHIP) if img is not None
+           else sc.find(SHIP_TPL, TH_SHIP))
     if hit is None:
         return None
     return bot.client_to_ref(hit[0], hit[1], sc.w, sc.h)
 
 
-def _move_ship(sc: kit.Screen, tx: int, ty: int, why: str, last_known=None) -> None:
-    """把战机拖到基准坐标 (tx, ty): 从战机当前位置起拖(相对拖拽控制)。
+def _drag_to(sc: kit.Screen, src, tx: int, ty: int, why: str) -> bool:
+    """把战机从 src 拖向基准坐标 (tx, ty); 返回是否真的拖了。
 
-    起点 fallback 链: 模板 → 上次已知位置 → 中间下方。
+    ⚠ 战机是**相对拖拽**: 位移 = 目标 - 起点, 起点必须是此刻真实的战机位置。
+      死区(≤MOVE_DEADZONE)不拖 —— 已经在目标附近就不动, 「非必要不移动」
+      (停驻不动伤害更高); 单次位移截断到 MOVE_MAX_STEP —— 起点差一点也不会甩飞。
     """
-    src = _find_ship(sc) or last_known
-    if src is None:
-        src = HOME_XY
-        log(f"{why}: 战机不可见 → 从中间下方相对拖拽")
-    else:
-        log(f"{why}: 战机在 ({src[0]},{src[1]}) → 拖向 ({tx},{ty})")
-    sc.drag_base(src[0], src[1], tx, ty)
+    dx, dy = int(tx - src[0]), int(ty - src[1])
+    dist = max(abs(dx), abs(dy))
+    if dist <= MOVE_DEADZONE:
+        log(f"{why}: 已在目标附近(Δ={dx},{dy} ≤ {MOVE_DEADZONE}px) → 不动")
+        return False
+    if dist > MOVE_MAX_STEP:
+        k = MOVE_MAX_STEP / dist
+        dx, dy = int(round(dx * k)), int(round(dy * k))
+        log(f"{why}: 目标距 {dist}px 超过单步 {MOVE_MAX_STEP}px → 本拍只走 ({dx},{dy})")
+    sx, sy = int(src[0]), int(src[1])
+    log(f"{why}: 战机在 ({sx},{sy}) → 拖向 ({sx + dx},{sy + dy})")
+    sc.drag_base(sx, sy, sx + dx, sy + dy)
     nap(0.4)
+    return True
+
+
+def _enter_position(sc: kit.Screen) -> None:
+    """进局摆位: **只横移/上移, 绝不往下拖**(2026-12-17 用户口径)。
+
+    实跑 08:27 战机在 (574,1209) 被拖到 (422,1298) —— 向下 89px; 08:35 更狠
+    (370,970) → 1270 向下 300px。屏幕上就是「一进游戏就一直往下方拖」。现在:
+      ① 预动只做**横向** ±NUDGE_X 轻推(触发「静止增伤」判定, 纵向位置不动);
+      ② 驻位纵向取 min(当前 y, HOME_Y) —— 战机已经在下方就只横移, 不再往更下方去;
+      ③ 战机模板找不到(开场动画/运动模糊) → **不拖**, 重试 3 次仍找不到就原地待命。
+    """
+    ship = None
+    for _ in range(3):
+        ship = _find_ship(sc)
+        if ship is not None:
+            break
+        nap(0.6)
+    if ship is None:
+        log("开局: 战机不可见(开场动画/运动模糊) → 不拖拽, 原地待命")
+        return
+    # ① 预动: 纯横向轻推(朝屏幕中间那侧), 触发「停止不动伤害更高」的判定
+    dirx = 1 if ship[0] < sc.w / 2 else -1
+    _drag_to(sc, ship, ship[0] + dirx * NUDGE_X, ship[1], "开局预动(仅横向, 触发静止增伤)")
+    # ② 驻位: 纵向只许上不许下
+    cur = _find_ship(sc) or (ship[0] + dirx * NUDGE_X, ship[1])
+    _drag_to(sc, cur, HOME_XY[0], min(HOME_XY[1], cur[1]), "开局驻位(中间下方·只上不下)")
 
 
 PLAN = """[dry] 计划:
   首页→闯关模式→虚空裂隙→虚空讨伐→集结战斗→快速加入(绝不创建队伍)→准备
   → 等房主出击 60s; 超时: 取消准备→离开队伍→回虚空讨伐页(上一级)→重试, 最多 5 轮
-  进局: 战机拉到中间下方 → 每秒决策:
-    左下两技能框亮起→点框释放 | 救援中标记→拖战机贴近复活
-    导弹来袭→放右下护盾技能(平时不点) | 战机停驻不动(伤害更高, 非必要不移动)
+  进局: 战机只**横移/上移**摆位(绝不往下拖) → 每秒决策:
+    左下两技能框亮起→点框释放 | 救援中标记→拖战机贴近复活(看不到战机就不拖)
+    遇到危险(中屏弹幕爆表/弹幕压到机周)→放右下护盾技能 | 战机停驻不动(伤害更高, 非必要不移动)
   结算: 挑战完成→退出队伍→回虚空讨伐页收工(不回首页)"""
 
 
@@ -382,9 +460,14 @@ def battle_loop(sc: kit.Screen) -> bool:
     slot_cd = [0.0, 0.0]  # 每框释放后的冷却(秒戳)
     rot = 0
     t0 = time.time()
+    last_danger_log = t0   # 危险读数落日志的上一次时刻(供下次实跑标定阈值)
     while time.time() - t0 < FIGHT_TIMEOUT:
         now = time.time()
         img = sc.grab(fresh=True)
+        # 本拍战机位置(找不到就沿用上次已知位置) —— 危险判定与救援拖拽共用同一帧
+        ship_now = _find_ship(sc, img) or last_ship
+        if ship_now is not None:
+            last_ship = ship_now
         acted = False
         # ① 特殊技能: 框亮即点(一拍只放一个); 每框释放后 6s 冷却, 防止亮帧未消退时狂点
         for i, (tl, wh) in enumerate(slots):
@@ -396,16 +479,21 @@ def battle_loop(sc: kit.Screen) -> bool:
                 slot_cd[i] = now + 6.0
                 acted = True
                 break
-        # ② 护盾技能(右下): **只在导弹来袭**(红色密度爆表)时才放; 平时空过不点,
+        # ② 护盾技能(右下): **遇到危险就放**(2026-12-17 用户口径)。危险 =
+        #    中屏弹幕爆表 或 弹幕压到战机周围(见 _danger); 平时空过不点,
         #    也不重置冷却 —— 冷却好了正好接住下一波导弹。
         #    (2026-11-17 用户更正: 右下角是护盾, 不是普通技能; 左下角爆弹绝不能碰)
         if not acted and now >= next_skill:
-            red = _red_mass(img)
-            if red >= RED_MASS_TH:
-                log(f"导弹密度 {red:.1f} ≥ {RED_MASS_TH} → 放护盾技能")
+            danger, why = _danger(img, ship_now, sc.w, sc.h)
+            if danger:
+                log(f"⚠ 危险({why}) → 放护盾技能(右下)")
                 sc.click_base(*SKILL_XY, "护盾技能(右下)")
                 next_skill = now + SKILL_PERIOD
                 acted = True
+            elif now - last_danger_log >= DANGER_LOG_EVERY:
+                # 读数定期落日志: 阈值只能在真机上标定(离线没有真弹幕帧)
+                last_danger_log = now
+                log(f"危险读数: {why} (阈值 中屏{RED_MASS_TH}/机周{DANGER_NEAR_TH})")
         # ③ 轮值重查(一拍一个重活): 结算 / 救援 / 弹窗
         if not acted:
             rot = (rot + 1) % 3
@@ -425,9 +513,16 @@ def battle_loop(sc: kit.Screen) -> bool:
                         _rescue_warned = True
                         log("救援模板缺失 → 跳过救援检测, 待在驻位")
                 if r is not None:
-                    tx, ty = r[0], r[1] + int(90 * sc.h / REF[1])
-                    last_ship = _find_ship(sc) or last_ship
-                    _move_ship(sc, tx, ty, f"队友阵亡({which})→贴近复活", last_ship)
+                    # ⚠ 2026-12-17 实跑: 战机模板找不到时旧版从固定点(中间下方)起拖 ——
+                    #   相对拖拽 = 每拍按同一个偏差偏移(连 3 拍各向下 90px), 屏幕上就是
+                    #   「一直往下方拖动」。现在看不到战机就**本拍不拖**(下一拍重查),
+                    #   看得到才按真实起点拖; 目标点也封在屏幕内(别拖出底部)。
+                    if ship_now is None:
+                        log(f"队友阵亡({which}) → 战机不可见, 本拍不拖(等下一拍重查)")
+                    else:
+                        rx, ry = bot.client_to_ref(r[0], r[1], sc.w, sc.h)
+                        ty = min(ry + int(RESCUE_DY * sc.h / REF[1]), int(REF[1] * 0.94))
+                        _drag_to(sc, ship_now, rx, ty, f"队友阵亡({which})→贴近复活")
                     acted = True
             else:
                 st = sc.look("boss_equipup_title", "boss_result_next", "boss_revive_diamond")
@@ -528,13 +623,9 @@ def one_attempt(sc: kit.Screen) -> bool | None:
         nap(1.0)
         if not wait_host(sc):
             return None
-    # 进局: 先把战机拉到中间下方(初始位置不固定)
+    # 进局: 摆位(只横移/上移, 绝不往下拖 —— 见 _enter_position)
     nap(2.0)                      # 等开场动画/加载
-    # ⚠ 2026-11-17 用户反馈: 进局要先**动一下**才会触发「停止不动伤害更高」的特效,
-    #   开局直接不动是白站 → 先小幅扰一下再驻位
-    _move_ship(sc, HOME_XY[0], HOME_XY[1] + 28, "开局预动(触发静止增伤判定)")
-    _move_ship(sc, HOME_XY[0], HOME_XY[1], "开局驻位(中间下方)",
-               (HOME_XY[0], HOME_XY[1] + 28))
+    _enter_position(sc)
     if not battle_loop(sc):
         log("局内未正常打完 → 退出面板止损")
         back_to_crusade(sc)
