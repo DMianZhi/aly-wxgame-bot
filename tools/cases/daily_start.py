@@ -54,6 +54,16 @@ LOGIN_X = "lg_login_x"            # 累计登录页右上 X（领完后才有）
 WX_PANEL = "lg_welfare_title"     # 微信侧福利面板「充值中心」（原生 1:1）
 WX_POPUP = "lg_welfare_popup"     # 微信侧「有1个礼包可领取」弹窗标题（原生 1:1）
 
+# ⚠ 2026-12-20 实跑全量失败真因: 点完「点击立即启航」后游戏先弹**更新公告**
+#   (12-03 版), 把首页整块盖住。旧版 _game_ui_present 只认 stage_btn/累计登录/新手礼包
+#   X → 公告页三样全不在 → 一直判「还没到启动页(白屏/加载中)」空转 30 拍, 收 code=1;
+#   后面 30 个用例全部连带失败(每个都停在公告页认不出页面 → 找不到返回键)。
+#   留证 _start_start_fail_no_splash.png 就是公告页。两个模板已全库 154 张帧反验:
+#   标题 正例 1.000 / 最高 0.457, 我知道了 正例 1.000 / 最高 0.652。
+NOTICE_TITLE = "lg_notice_title"  # 更新公告弹窗标题「公告」(判页证据)
+NOTICE_OK = "lg_notice_ok"        # 更新公告「我知道了」蓝键(关闭目标)
+# 判据/点击实现集中在 kit.dismiss_update_notice（goto_home 也用它兜底整批用例）
+
 START_POS = (445, 1182)           # 845x1521 下启动按钮文字中心（实测）
 COLLAPSE_ICON = (54, 37)          # 微信小游戏窗口左上角「收起侧栏」图标（固定像素）
 WX_X_FROM_TITLE = (-245, -7)      # 福利弹窗标题中心 → 左上角 X 中心（2026-12-13 实测 419,520 → 174,513）
@@ -198,8 +208,12 @@ def fit_window(sc: kit.Screen) -> bool:
 
 # ---------------------------------------------------------------- 启动页
 def _game_ui_present(sc: kit.Screen) -> bool:
-    """启动页已经过去（首页或任一启动弹窗在场）。"""
-    st = sc.look("stage_btn", LOGIN_TITLE, NEWBIE_X)
+    """启动页已经过去（首页 / 启动弹窗 / 更新公告在场）。
+
+    ⚠ 2026-12-20: 必须把**更新公告**算进来 —— 它在启动页之后、首页之前, 三样旧判据
+      一样都不在, 不算的话整个用例就空转在「还没到启动页」(见 NOTICE_TITLE 注释)。
+    """
+    st = sc.look("stage_btn", LOGIN_TITLE, NEWBIE_X, NOTICE_TITLE)
     return any(st.values())
 
 
@@ -257,6 +271,7 @@ def clear_start_popups(sc: kit.Screen) -> bool:
     claimed = 0
     closed_newbie = 0
     closed_login = 0
+    closed_notice = 0
 
     while kit.now() < end:
         # 认不出的弹窗把首页挡住：20s 没有任何可识别动作就留证收手（别干等到 60s）
@@ -272,7 +287,8 @@ def clear_start_popups(sc: kit.Screen) -> bool:
             home_since = None
             continue
 
-        st = sc.look(LOGIN_TITLE, LOGIN_CLAIM, LOGIN_DONE, LOGIN_X, NEWBIE_X, "stage_btn")
+        st = sc.look(LOGIN_TITLE, LOGIN_CLAIM, LOGIN_DONE, LOGIN_X, NEWBIE_X, "stage_btn",
+                     NOTICE_TITLE, NOTICE_OK)
 
         # 2) 累计登录（每日首次登录奖励）：先领，领完用右上 X 关
         if st.get(LOGIN_TITLE) is not None:
@@ -301,6 +317,18 @@ def clear_start_popups(sc: kit.Screen) -> bool:
             kit.nap(0.9)
             continue
 
+        # 3.5) 更新公告（启动后第一层，整屏盖住首页）→ 点「我知道了」
+        #      判据与点击都走 kit.dismiss_update_notice，只在一处定义（goto_home 也用它兜底）
+        if st.get(NOTICE_TITLE) is not None:
+            home_since = None
+            if kit.dismiss_update_notice(sc):
+                closed_notice += 1
+                last_act = kit.now()
+            else:
+                log("更新公告在场，但「我知道了」还没淡入 → 下一拍")
+                kit.nap(0.6)
+            continue
+
         # 4) 首页常驻活动弹窗（半透明遮罩会把 stage_btn 压下去，必须先清）
         if kit.dismiss_group_popup(sc):
             home_since = None
@@ -321,14 +349,14 @@ def clear_start_popups(sc: kit.Screen) -> bool:
                 home_since = kit.now()
             elif kit.now() - home_since >= HOME_HOLD:
                 log(f"首页稳定 · 首充弹窗关 {closed_newbie} 次 / 累计登录关 {closed_login} 次 "
-                    f"/ 恭喜领取 {claimed} 次")
+                    f"/ 更新公告关 {closed_notice} 次 / 恭喜领取 {claimed} 次")
                 return True
         else:
             home_since = None
         kit.nap(0.7)
 
     log(f"清弹窗循环超时（{POPUP_WAIT:.0f}s）· 首充 {closed_newbie} / 登录页 {closed_login} "
-        f"/ 领取 {claimed}")
+        f"/ 公告 {closed_notice} / 领取 {claimed}")
     return kit.is_home(sc)
 
 

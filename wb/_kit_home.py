@@ -269,6 +269,30 @@ GROUP_JOIN_PAGE_PROBES = (GROUP_RANK_TITLE, GROUP_RANK_CLAIM, GROUP_POPUP_X,
                            GROUP_POPUP_JOIN, GROUP_POPUP_LATER, "claim_btn")
 
 
+NOTICE_TITLE = "lg_notice_title"   # 更新公告标题「公告」
+NOTICE_OK = "lg_notice_ok"         # 更新公告「我知道了」
+
+def dismiss_update_notice(sc: Screen) -> bool:
+    """「更新公告」弹窗 → 点「我知道了」关掉。
+
+    ⚠ 2026-12-20 全量 31 例连环失败的真因: 点完启动页「点击立即启航」后, 游戏先弹一层
+      **整屏更新公告**(12-03 版), 把首页整块盖住。它不在任何既有判据里 →
+      ① daily_start 判「还没到启动页」空转 30 拍收 code=1;
+      ② 其余 30 个用例死后继: 判层 unknown → goto_home 找不到返回键 → 逐个 code=1。
+      留证 shots/_start_start_fail_no_splash.png 就是公告页。
+    为什么放 kit 而不是只塞进 daily_start: 公告只在**当天第一次启动**之后出现一次, 但
+      批量跑时哪个用例第一个撞上并不固定(daily_start 没跑/跑失败时也一样会撞)。
+      放进 goto_home 才能对整批兜住。
+    判据(双证据, 防止误点其它蓝键): 标题「公告」≥TH **且**「我知道了」≥TH 才算。
+      已全库 154 张真帧反验: 标题 正例 1.000 / 最高 0.457; 按钮 正例 1.000 / 最高 0.652。
+    """
+    st = sc.look(NOTICE_TITLE, NOTICE_OK)
+    if st.get(NOTICE_TITLE) is None or st.get(NOTICE_OK) is None:
+        return False
+    sc.click(st[NOTICE_OK], "更新公告「我知道了」")
+    _c.time.sleep(0.9)
+    return True
+
 def dismiss_group_popup(sc: Screen, *, join: bool = True) -> bool:
     """首页常显的「无尽挑战赛（无尽限时小组赛）」自动弹窗 → **当场参加**（join=True）。
 
@@ -517,6 +541,10 @@ def goto_home(sc: Screen, *, tries: int = 5, wait: float = 0.7) -> bool:
             stuck = False
             continue
         if claim_group_rank(sc):   # 「无尽限时小组赛」结算页 → 点「领取奖励」(该页无任何返回键)
+            stuck = False
+            _c.time.sleep(wait)
+            continue
+        if dismiss_update_notice(sc):   # 更新公告(整屏盖住首页) → 点「我知道了」
             stuck = False
             _c.time.sleep(wait)
             continue

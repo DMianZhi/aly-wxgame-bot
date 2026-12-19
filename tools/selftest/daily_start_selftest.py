@@ -38,6 +38,7 @@ LOGIN = "_start_login.png"
 CLAIM = "_start_claim.png"
 LOGIN_DONE = "_start_login_done.png"
 HOME = "_start_home.png"
+NOTICE = "_start_notice.png"           # 更新公告整屏弹窗(2026-12-20 实跑留证真帧)
 
 W, H = 845, 1521                       # 夹具帧尺寸 = REF_SIZE
 
@@ -46,6 +47,7 @@ C_NEWBIE_X = (776, 321)                # 首充弹窗右上 X
 C_LOGIN_CLAIM = (450, 1300)            # 累计登录「领取奖励」
 C_REWARD_CLAIM = (432, 1292)           # 恭喜获得「领取」(claim_btn)
 C_LOGIN_X = (787, 279)                 # 累计登录右上 X
+C_NOTICE_OK = (427, 1329)              # 更新公告「我知道了」蓝键中心
 
 
 def _pin_window() -> None:
@@ -100,6 +102,29 @@ def case_no_welfare(rp):
     return good, f"touched={touched}(期望 False) 点击={rp.real_clicks}(期望空)"
 
 
+def case_notice(rp):
+    """⑥ 更新公告挡住首页 → 点「我知道了」继续, 不许把它当成「还没到启动页」。
+
+    回归 2026-12-20 全量失败: 点完「点击立即启航」后游戏先弹整屏更新公告,
+    旧版 _game_ui_present 三样判据全不在 → 空转 30 拍收 code=1, 后面 30 例连环失败
+    (留证 _start_start_fail_no_splash.png 就是这一帧)。
+    """
+    _pin_window()
+    sc = kit.Screen(FakeRect(0, 0, W, H), th=ds.TH, dry=False, prefix="start_")
+    ok = ds.run(sc, kit.Args())
+    got = rp.real_clicks
+    good = ok and st.check_clicks("公告→首页", got, [C_NOTICE_OK], tol=8)
+    return good, f"run={ok} 点击={got}(期望只点「我知道了」{C_NOTICE_OK}) 帧={rp.click_frames}"
+
+def case_notice_goto_home(rp):
+    """⑦ goto_home 也认公告: 公告页 → 关掉 → 回首页(整批用例的兜底路径)。"""
+    _pin_window()
+    sc = kit.Screen(FakeRect(0, 0, W, H), th=ds.TH, dry=False, prefix="start_")
+    ok = kit.goto_home(sc)
+    got = rp.real_clicks
+    good = ok and st.check_clicks("goto_home 关公告", got, [C_NOTICE_OK], tol=8)
+    return good, f"goto_home={ok} 点击={got}(期望先点「我知道了」)"
+
 SCENES = [
     ("①全链路(启动→首充→累计登录→领取→关页→首页)", [SPLASH, NEWBIE, LOGIN, CLAIM,
                                                         LOGIN_DONE, HOME], case_full),
@@ -107,9 +132,11 @@ SCENES = [
     ("③dry 零点击零写盘", [HOME], case_dry),
     ("④启动页只点一次", [SPLASH, HOME], case_start_once),
     ("⑤福利面板不在场不误击", [HOME], case_no_welfare),
+    ("⑥更新公告挡住首页 → 点「我知道了」", [NOTICE, HOME], case_notice),
+    ("⑦goto_home 兜底也认公告", [NOTICE, HOME], case_notice_goto_home),
 ]
 
-NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME]
+NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE]
 
 if __name__ == "__main__":
     missing = [f for f in NEED if not (SHOTS_DIR / f).is_file()]
