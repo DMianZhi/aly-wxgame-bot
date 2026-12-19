@@ -98,7 +98,7 @@ $ uv run python tools/cases/free_stamina.py
 | **测试/自检** | 36 | `tools/selftest/` | 离线回放真帧，**零消耗**验证每条分支（不碰游戏窗口） |
 | **维护工具** | 17 | `tools/maint/` | 探针 / 采集 / 构建类一次性工具 |
 
-另有 **324 张**模板图（`templates/`）与自检真帧库（`fixtures/`）。
+另有 **326 张**模板图（`templates/`）与自检真帧库（`fixtures/`）。
 <!-- END:OVERVIEW -->
 
 完整清单（用途 / 每日额度 / 开关 / 实现要点）见 **[docs/cases.md](docs/cases.md)**。
