@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -281,12 +282,304 @@ def case_danger_click(rp):
     return not probs, "危险帧点护盾(右下) / 空天不点"
 
 
+# ------------------------------------------------------------------ F~I 房间/列表状态机
+class _Nav:
+    """按「当前阶段」回答案例查找结果的替身（真人点击只负责切阶段）。
+
+    与 _Screen 的区别: _Screen 只服务局内(战斗)决策; 这里要跑 one_attempt/wait_host/
+    leave_room 这类**页面状态机**, 需要 look() 返回一整套按键的在场情况。
+    命中值用固定坐标 —— 本组断言只关心「点了哪个键」, 不关心坐标标定。
+    """
+
+    XY: ClassVar[dict] = {"cr_entry": (435, 1433), "cr_join": (634, 1230), "cr_refresh": (229, 1228),
+          "cr_prep": (433, 1432), "cr_cancel": (441, 1433), "cr_start": (435, 1433),
+          "cr_leave": (730, 1457), "cr_room": (371, 1339), "cr_fast": (433, 906),
+          "cr_ok": (430, 1422), "cr_title": (420, 210), "cr_x": (713, 230),
+          "cr_x_v2": (760, 227), "cr_done": (430, 300)}
+
+    def __init__(self, stages, first: str, join_seq=(), at=None):
+        self.stages = stages          # {阶段: (在场模板名集合)}
+        self.cur = first
+        self.join_seq = list(join_seq)
+        self.at = at                  # at(t) -> 阶段(按虚拟时间自动切), 可选
+        self.clicks: list[tuple[int, int, str]] = []
+        self.whats: list[str] = []
+        self.dry = False
+        self.shots: list[str] = []
+        self.t0: float | None = None   # at() 收相对秒: kit.now() 是 epoch 级大数, 不能直接比阈值
+
+    def _stage(self):
+        if not self.at:
+            return self.cur
+        t = vr.kit.now()
+        if self.t0 is None:
+            self.t0 = t
+        return self.at(t - self.t0)
+
+    def grab(self, **kw):
+        return np.zeros((H, W, 3), np.uint8)
+
+    def find(self, name, th=None):
+        # 未登记的阶段按「什么都没有」处理(点完离开队伍后画面就过渡到别的页了)
+        return self.XY[name] + (1.0,) if name in self.stages.get(self._stage(), set()) else None
+
+    def look(self, *names, th=None, fresh=False):
+        return {n: self.find(n) for n in names}
+
+    def wait(self, name, timeout, interval=0.35, th=None):
+        hit = self.find(name)
+        if hit is None:
+            vr.kit.nap(timeout)       # 虚拟时钟下只是推时间
+        return hit
+
+    def click(self, hit, what, **kw):
+        self.clicks.append((int(hit[0]), int(hit[1]), what))
+        self.whats.append(what)
+        if "集结战斗" in what:
+            self.cur = "list"
+        elif "快速加入" in what:
+            if self.join_seq:
+                self.cur = self.join_seq.pop(0)
+        elif what == "准备":
+            self.cur = "ready"
+        elif "取消准备" in what:
+            self.cur = "ready"
+        elif "离开队伍" in what:
+            self.cur = "list"
+        elif "关闭覆盖面板" in what:
+            self.cur = "room"
+
+    def click_at(self, x, y, what):
+        self.clicks.append((int(x), int(y), what))
+        self.whats.append(what)
+
+    click_base = click_at
+
+    def shot(self, tag, **kw):
+        self.shots.append(tag)
+        return None
+
+    def drag_base(self, *a, **k):
+        return None
+
+def _with_clock(fn):
+    """虚拟时钟跑一段: nap 不真睡, kit.now() 可推进（60s 等待变毫秒级）。"""
+    def run(*a, **k):
+        with st.fake_clock():
+            return fn(*a, **k)
+    return run
+
+def case_where_real(rp):
+    """F. _where 判层: 用 2026-12-19 的三张真留证帧(零合成)。"""
+    import cv2
+
+    probs = []
+    want = {"_vraid_raid_no_room.png": "list",
+            "_vraid_raid_host_room.png": "room",
+            "_vraid_raid_host_timeout.png": "room"}
+    for fn, exp in want.items():
+        path = Path(__file__).resolve().parents[2] / "shots" / fn
+        img = cv2.imread(str(path))
+        if img is None:
+            print(f"    [skip] 缺留证帧 {fn}")
+            continue
+        sc = _ImgScreen(img)
+        got, st = vr._where(sc)
+        sc_ = {k: (None if v is None else round(v[2], 3)) for k, v in st.items()}
+        print(f"    {fn:32s} → {got:5s} (期望 {exp:5s}) {sc_}")
+        if got != exp:
+            probs.append(f"{fn} 判成 {got}, 期望 {exp}")
+    return not probs, "列表页→list / 房主视角→room / 队员等待→room"
+
+class _ImgScreen:
+    """在一张真帧上做真实模板匹配的最小替身（只实现 look/find）。"""
+
+    def __init__(self, img):
+        self.img = img
+        self.dry = True
+
+    def find(self, name, th=None):
+        return vr.bot.find_on_frame(self.img, name, th or vr.TH)
+
+    def look(self, *names, th=None, fresh=False):
+        return {n: self.find(n, th) for n in names}
+
+def case_join_swallowed(rp):
+    """G. 「快速加入」点击被吞(仍停列表页) → 原地补点, 不许退出重排。
+
+    回归 2026-12-19 实跑: 15:26:54 / 15:34:09 / 15:34:28 / 15:36:11 四次「未进入房间
+    → 退出重试」, 每次白烧一整轮集结(第 3 场 5 轮里烧掉 2 轮后整轮收工)。留证帧
+    _vraid_raid_no_room.png 里「换一批」「快速加入」都还在 —— 人根本没离开列表页。
+    """
+    probs = []
+    sc = _Nav({"entry": {"cr_entry"}, "list": {"cr_join", "cr_refresh"},
+               "room": {"cr_prep", "cr_leave", "cr_room"}, "ready": {"cr_cancel", "cr_leave", "cr_room"}},
+              "entry", join_seq=["list", "room"])     # 第 1 发被吞, 第 2 发才进房
+    orig_wait_host, orig_back = vr.wait_host, vr.back_to_crusade
+    back_calls = []
+    vr.wait_host = lambda s: False
+    vr.back_to_crusade = lambda s: back_calls.append(1) or True
+    try:
+        r = vr.one_attempt(sc)
+    finally:
+        vr.wait_host, vr.back_to_crusade = orig_wait_host, orig_back
+    joins = [w for w in sc.whats if "快速加入" in w]
+    print(f"    点击序列 {sc.whats}")
+    if len(joins) < 2:
+        probs.append(f"点击被吞后没补点(只点了 {len(joins)} 次快速加入)")
+    if any("返回" in w for w in sc.whats) or back_calls:
+        probs.append(f"点击被吞就退出重排了: {sc.whats} / back={back_calls}")
+    if "准备" not in sc.whats:
+        probs.append(f"补点进房后没点「准备」: {sc.whats}")
+    if r is not None:
+        probs.append(f"one_attempt 应当返回 None(本场景没有真进局), 实际 {r}")
+    return not probs, f"补点 {len(joins)} 次快速加入后进房并点准备, 零退出重排"
+
+def case_popup_mask(rp):
+    """H. 「操作过快」遮罩淡出期间, 不许把「键全消失」当房主已出击去盲点。
+
+    回归 2026-12-19 实跑 15:27:49: 关弹窗后 3 拍里房间键全被遮罩盖住 → 判「面板已收起
+    → 房主已出击」→ 盲点 (423,687) 正中角色卡 → 个人信息面板盖住房间, 一直卡到
+    60s 超时(两次)。
+    """
+    probs = []
+    # t<2 队员已准备; 2~3 弹「操作过快」; 3~6 遮罩(全部键看不见); 之后房间仍在
+    def at(t):
+        if t < 2.0:
+            return "ready"
+        if t < 3.0:
+            return "popup"
+        if t < 6.0:
+            return "masked"
+        return "ready"
+
+    sc = _Nav({"ready": {"cr_cancel", "cr_leave", "cr_room"},
+               "popup": {"cr_fast", "cr_cancel", "cr_leave", "cr_room"},
+               "masked": set()}, "ready", at=at)
+    left = []
+    orig_leave, orig_wait = vr.leave_room, vr.WAIT_HOST
+    vr.leave_room = lambda s: left.append(1)
+    vr.WAIT_HOST = 12
+    try:
+        vr.wait_host(sc)
+    finally:
+        vr.leave_room, vr.WAIT_HOST = orig_leave, orig_wait
+    blind = [c for c in sc.clicks if (c[0], c[1]) == vr.PICK_XY]
+    print(f"    点击 {[(x, y, w) for x, y, w in sc.clicks]}")
+    if blind:
+        probs.append(f"遮罩期间在房间盲点了三选一卡 {blind}")
+    if not any("确认" in w for w in sc.whats):
+        probs.append("没关「操作过快」弹窗")
+    if not left:
+        probs.append("等满 12s 仍未走超时离队路径")
+    return not probs, "遮罩期零盲点; 弹窗被关掉; 超时后正常离队"
+
+def case_host_no_cancel(rp):
+    """I. 房主视角离队: 绝不点「取消准备」(那里是「开始战斗」, 点错=替用户开局)。"""
+    probs = []
+    sc = _Nav({"room": {"cr_start", "cr_leave", "cr_room"}}, "room")
+    calls = []
+    orig_back = vr.back_to_crusade
+    vr.back_to_crusade = lambda s: calls.append(1) or True
+    try:
+        vr.leave_room(sc)
+    finally:
+        vr.back_to_crusade = orig_back
+    print(f"    点击 {sc.whats}")
+    if any("取消准备" in w for w in sc.whats):
+        probs.append(f"房主视角点了「取消准备」: {sc.whats}")
+    # ⚠ 不能按坐标断言: 「集结战斗」(cr_entry) 与「开始战斗」(cr_start) 都在底部中间,
+    #   同一个位置 → 只能按点击**标签**区分。
+    if any("开始战斗" in w for w in sc.whats):
+        probs.append(f"点到了「开始战斗」(= 替用户开局): {sc.whats}")
+    if not any("离开队伍" in w for w in sc.whats):
+        probs.append(f"没走「离开队伍」: {sc.whats}")
+    return not probs, "房主视角跳过取消准备, 直接离开队伍"
+
+def case_popup_then_launch(rp):
+    """J. 遮罩静默期的**反面**: 遮罩过后真出击了, 必须照样认出来。
+
+    H 把「键消失」在静默期内一律不算证据 —— 但若静默期把**真出击**也一起挡掉,
+    就变成另一头的假超时(房主明明走了, 我们却干等到 60s 再离队)。这里钉死:
+    遮罩退去后房间真的消失 → 仍要判「已出击」并进局。
+    """
+    probs = []
+    # t<1 已准备; 1~2 弹窗; 2~4 遮罩; 4 之后房间彻底消失(真出击) → 局内技能框出现
+    def at(t):
+        if t < 1.0:
+            return "ready"
+        if t < 2.0:
+            return "popup"
+        if t < 4.0:
+            return "masked"
+        return "battle"
+
+    sc = _Nav({"ready": {"cr_cancel", "cr_leave", "cr_room"},
+               "popup": {"cr_fast", "cr_cancel", "cr_leave", "cr_room"},
+               "masked": set()}, "ready", at=at)
+    # 进局判据: 技能框 / 挑战完成 —— 直接按时间给答案, 不依赖真帧内容
+    orig_find = sc.find
+    def find(name, th=None):
+        if name in ("cr_skill_frame", "cr_skill_empty", "cr_done"):
+            t = vr.kit.now()
+            if sc.t0 is None:
+                sc.t0 = t
+            return (420, 800, 1.0) if (t - sc.t0) >= 4.0 else None
+        return orig_find(name, th)
+    sc.find = find
+    left = []
+    orig_leave, orig_wait = vr.leave_room, vr.WAIT_HOST
+    vr.leave_room = lambda s: left.append(1)
+    vr.WAIT_HOST = 30
+    try:
+        got = vr.wait_host(sc)
+    finally:
+        vr.leave_room, vr.WAIT_HOST = orig_leave, orig_wait
+    print(f"    结果 {got} / 点击 {[(x, y, w) for x, y, w in sc.clicks]} / 离队 {left}")
+    if not got:
+        probs.append("遮罩退去后真出击了, 却没判进局(静默期把真出击也挡掉了)")
+    if left:
+        probs.append("真出击却走了离队路径")
+    return not probs, "遮罩期不误判, 遮罩后真出击仍能认出并进局"
+
+def case_one_attempt_host(rp):
+    """K. one_attempt 进到房主视角: 走离队, 既不点准备, 也绝不点开始战斗。"""
+    probs = []
+    sc = _Nav({"entry": {"cr_entry"}, "list": {"cr_join", "cr_refresh"},
+               "room": {"cr_start", "cr_leave", "cr_room"}},
+              "entry", join_seq=["room"])       # 一加入就是房主视角
+    calls = []
+    orig_back = vr.back_to_crusade
+    vr.back_to_crusade = lambda s: calls.append(1) or True
+    try:
+        r = vr.one_attempt(sc)
+    finally:
+        vr.back_to_crusade = orig_back
+    print(f"    点击 {sc.whats}")
+    if "准备" in sc.whats:
+        probs.append(f"房主视角点了「准备」(那里是开始战斗): {sc.whats}")
+    if any("取消准备" in w for w in sc.whats):
+        probs.append(f"房主视角点了「取消准备」: {sc.whats}")
+    if any("开始战斗" in w for w in sc.whats):
+        probs.append("点到了「开始战斗」(= 替用户开局)")
+    if not any("离开队伍" in w for w in sc.whats):
+        probs.append(f"没走「离开队伍」: {sc.whats}")
+    if r is not None:
+        probs.append(f"房主视角应返回 None(重排), 实际 {r}")
+    return not probs, "房主视角 → 离开队伍重排, 零「准备」零「开始战斗」"
+
 SCENES = [
     ("A. _drag_to 死区与位移截断", [], case_drag_guard),
     ("B. 进局摆位绝不往下拖", [], case_entry_no_down),
     ("C. 危险判定阈值两侧", [], case_danger),
     ("D. 救援不漂移(不可见不拖)", [], case_rescue_no_drift),
     ("E. 遇到危险点护盾技能", [], case_danger_click),
+    ("F. 判层(真帧): 列表/房主/队员", [], case_where_real),
+    ("G. 快速加入被吞 → 原地补点", [], _with_clock(case_join_swallowed)),
+    ("H. 「操作过快」遮罩期不盲点", [], _with_clock(case_popup_mask)),
+    ("I. 房主视角离队不点取消准备", [], _with_clock(case_host_no_cancel)),
+    ("J. 遮罩后真出击仍能认出(对称)", [], _with_clock(case_popup_then_launch)),
+    ("K. 进到房主视角 → 离队不点准备/不点开战", [], _with_clock(case_one_attempt_host)),
 ]
 
 if __name__ == "__main__":

@@ -190,6 +190,80 @@ def scene_no_ad(rp):
                 else f"发现点击双倍奖励: {bad} / PLAN 说明缺失")
 
 
+def scene_cost_read(rp):
+    """⑬ row_cost 读消耗: 2026-12-19 漏读回归（字位差 1~3px → 一律按 15 保守）。
+
+    实跑 cs2_20261219-160752.log 每行都打「消耗认不出 → 按 15 保守处理」→ 剩 21 点
+    时把可扫行全当 ⚡15 → 判「再扫跌破 10」收工。真因: 固定 ROI 直接 matchTemplate
+    只得 0.882/0.895(< 0.90)，因为剪片边界与真帧差 1~3px。改成「补边 + 各自取最佳
+    位移分数」后正解升到 0.98+。
+    → 这里用**当天四张真留证帧**逐行复读，钉死「10/15 都能读出来」。
+    """
+    import cv2
+
+    shots = Path(__file__).resolve().parents[2] / "shots"
+    # 每张帧的期望消耗（按面板行 y 从上到下；由人工核对留证图得出）。
+    # ⚠ 夹具独立命名 `_csstest_*`，绝不直接用 `_cs_*`/`_cs2_*` 留证名 —— 实跑会重写
+    #   那些文件，自检就会拿错样本报假 FAIL（见本文件头的「夹具独立命名」条）。
+    want = {
+        "_csstest_cost_panel_4s.png": [10, 15, 10, 15],
+        "_csstest_cost_panel_5s.png": [15, 10, 15, 10],
+        "_csstest_cost_final_4s.png": [15, 15, 15, 15],
+        "_csstest_cost_final_5s.png": [15, 15, 15, 15],
+    }
+    probs, notes = [], []
+    for fn, exp in want.items():
+        img = cv2.imread(str(shots / fn))
+        if img is None:
+            probs.append(f"缺留证帧 {fn}")
+            continue
+        btn = cv2.imread(str(Path(__file__).resolve().parents[2] / "templates" / "sweep_btn.png"))
+        res = cv2.matchTemplate(img, btn, cv2.TM_CCOEFF_NORMED)
+        rows = []
+        work = res.copy()
+        for _ in range(6):
+            mn, mx, mnl, mxl = cv2.minMaxLoc(work)
+            if mx < 0.95:
+                break
+            cx, cy = mxl[0] + btn.shape[1] // 2, mxl[1] + btn.shape[0] // 2
+            rows.append((cy, cs.row_cost(img, cx, cy)))
+            work[max(0, mxl[1] - 20):mxl[1] + 20,
+                 max(0, mxl[0] - 30):mxl[0] + 30] = 0
+        got = [c for _, c in sorted(rows)]
+        notes.append(f"{fn.replace('_', '', 1)[:18]}={got}")
+        if got != exp:
+            probs.append(f"{fn} 读出 {got}, 期望 {exp}")
+    return not probs, ("四张真帧的 10/15 全部读出: " + " | ".join(notes)
+                       if not probs else "; ".join(probs))
+
+def scene_verdict_boundary(rp):
+    """⑭ 收工判定边界: 「清到整跳粒度边界」必须算正常收工(2026-12-19 code=1 回归)。
+
+    实跑第二次体力清空: 起始 116/120 → 扫到剩 21，可扫行全是 ⚡15(21-15=6 < 10)
+    → no_affordable 收工，却按「未到目标区间」返回 False。用户口径是「留 10~20」，
+    扫到 21 就是粒度边界、扫到 6 才是错。
+    """
+    cases = [
+        # (剩余, 原因, 真扫轮数, 期望, 说明)
+        (21, "no_affordable", 12, True, "21 点全是 15 一跳 → 边界, 算成功"),
+        (15, "reached_target", 5, True, "落在 10~20 → 成功"),
+        (24, "one_material_only", 6, True, "材料耗尽且真扫过 → 成功"),
+        (7, "overshoot", 3, True, "已跌破下限且真扫过 → 成功"),
+        (21, "no_affordable", 0, False, "一次都没扫 → 不许白拿成功"),
+        (24, "one_material_only", 0, False, "材料耗尽但零轮次 → 不算"),
+        (40, "max_rounds", 20, False, "跑满仍未达标 → 失败"),
+        (40, "read_implausible", 4, False, "读数不可信停手 → 失败"),
+        (35, "no_panel", 2, False, "面板丢失 → 失败"),
+    ]
+    probs, notes = [], []
+    for remain, reason, ok, exp, why in cases:
+        got = cs.verdict(remain, reason, ok)
+        notes.append(f"{remain}/{reason}/{ok}→{got}")
+        if got != exp:
+            probs.append(f"{why}: 得 {got}, 期望 {exp}")
+    return not probs, (" / ".join(notes) if not probs else "; ".join(probs))
+
+
 if __name__ == "__main__":
     st.run_one("clear_stamina 体力清空自检", [
         ("① 超上限真帧(首页) → over_cap=True", [OVER], scene_over),
@@ -204,4 +278,6 @@ if __name__ == "__main__":
         ("⑩ 起始读数与药丸亮黄矛盾 → 重读", [], scene_start_pill),
         ("⑪ 满格药丸也黄: 119/120 直接采信", [], scene_start_pill_full),
         ("⑫ 严格读不出 → 宽松连读一致才采信", [], scene_lenient),
+        ("⑬ row_cost 读消耗: 四张真帧 10/15 全读出", [], scene_cost_read),
+        ("⑭ 收工判定边界: 粒度边界算正常收工", [], scene_verdict_boundary),
     ])

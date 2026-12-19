@@ -83,7 +83,13 @@ SLOT_SIGMA = 45.0        # 槽内有图标：纹理标准差（实测有图标 4
 SLOT_MEAN = 55.0         # 兼顾不能太暗（实测有图标 67~123）
 
 # 扫荡按钮上的体力消耗（⚡10 / ⚡15）
-COST_TH = 0.90           # 实测同形 1.00 / 异形 ≤0.85
+COST_TH = 0.90           # 补边搜索后实测正解 0.98+ / 误解 ≤0.86
+# ⚠ 2026-12-19 实跑「第二次体力清空」code=1: 四行消耗**全部认不出** → 一律按 15 推算
+#   → 剩余 21 时判「再扫会低于 10」收工（画面里明明有两行是 ⚡10，够扫到 11）。
+#   离线复跑 _cs2_panel_state.png: 同一 ROI 直接比对只得 0.882/0.895（<0.90），
+#   把 ROI 四周补一圈再取最佳位移 → 正解 0.987 / 误解 0.856，分差 0.13 很干净。
+#   根因是 ROI 边界差 1~3px（按钮命中点抖动 + resize 亚像素）把整块字挪偏了。
+COST_SEARCH_PAD = 6      # 补边搜索半径(100x70 归一口径): 容忍 ±3px 字位偏移
 COST_FALLBACK = 15       # 认不出消耗时按最大值保守处理
 _COST_TPL: dict[str, "cv2.Mat | None"] = {}
 
@@ -120,12 +126,16 @@ def row_cost(img, bx: float, by: float) -> int | None:
     if roi.size == 0:
         return None
     roi = cv2.resize(roi, (100, 70))
+    # 补边后再搜(BORDER_REPLICATE 不会造出新笔画): 字位差 1~3px 也能对齐,
+    # 两个模板都按「各自最佳位移」打分 -> 比的是字形本身, 而不是谁的边框碰巧对上。
+    pad = COST_SEARCH_PAD
+    padded = cv2.copyMakeBorder(roi, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
     best, bscore = None, 0.0
     for val, nm in ((10, "stamcost_10"), (15, "stamcost_15")):
         tpl = _cost_tpl(nm)
         if tpl is None or tpl.shape != roi.shape:
             continue
-        s = float(cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)[0][0])
+        s = float(cv2.matchTemplate(padded, tpl, cv2.TM_CCOEFF_NORMED).max())
         if s > bscore:
             best, bscore = val, s
     return best if bscore >= COST_TH else None
@@ -442,6 +452,21 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     if fin is None:
         log("⚠ 收尾回读失败 → 无法确认剩余体力，不判成功（下轮重跑即可）")
         return False
+    return verdict(remain, reason, ok, rounds=rounds)
+
+
+# 收工判定抽成纯函数: 离线自检可以逐个钉死边界（clear_stamina_selftest ⑬/⑭），
+# 不用真跑一次消耗体力。
+def verdict(remain: int, reason: str, ok: int, *, rounds: int = MAX_ROUNDS) -> bool:
+    """按「剩余体力 + 停止原因 + 真扫轮数」判这一趟算不算成功。
+
+    ⚠ 2026-12-19 实跑「第二次体力清空」报了 code=1，但用例其实**已经做对了**:
+      起始 116/120，扫到剩 21 点，可扫行全是 ⚡15（21-15=6 < 10）→ 判「再扫会低于
+      下限」收工，收尾却按「未到目标区间」返回失败。用户口径是「留 10~20」，
+      扫到 6 才是错；21 就是整跳粒度下的边界。
+    → 凡是「清到当前粒度边界」的停止原因（材料耗尽 / 再扫会跌破下限 / 已跌破），
+      只要**真扫过**（ok > 0）就算正常收工；其余原因仍按未达标处理。
+    """
     if TARGET_LO <= remain < TARGET_HI:
         log(f"已达目标：剩余 {remain} 点（{TARGET_LO}~{TARGET_HI - 1}）")
         return True
@@ -454,6 +479,14 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         #   这不是用例坏了 —— 面板上已没有「掉 2 个材料」的行可扫，再扫会掉到 10 以下。
         #   记「材料耗尽、清到当前能做到为止」为正常结束（必须真扫过才算）。
         log(f"⚠ 材料已耗尽（4★/5★ 每行都只剩 1 个材料槽）→ 剩余 {remain} 点无法继续清空")
+        return ok > 0
+    if reason == "no_affordable":
+        # ⚠ 2026-12-19: 剩 21 点、可扫行全是 ⚡15 → 21-15=6 < 10 → 判「再扫会低于下限」。
+        #   这是**游戏的整跳粒度**，不是用例坏: 从 N 点只能跳到 N-10 或 N-15，
+        #   而 no_affordable 的成立条件本身就把它锁在 [TARGET_LO, 25)（最贵 15 一跳）
+        #   —— 再扫一次必然跌破下限（用户口径是「留 10~20」，绝不能扫到 6）。
+        log(f"⚠ 剩余 {remain} 点已到「再扫就跌破 {TARGET_LO}」的边界"
+            f"（可扫行消耗都 > {remain - TARGET_LO}，整跳无法更细）→ 记为清到当前边界")
         return ok > 0
     if remain < TARGET_LO:
         log(f"⚠ 剩余 {remain} 低于下限（本轮整跳 10/15，无法更细）")

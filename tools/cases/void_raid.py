@@ -6,7 +6,18 @@
     --(rift_crush)--> 虚空讨伐页(cr_title) --(cr_entry 集结战斗)--> 队伍列表
     --(cr_join 快速加入, **绝不创建队伍**)--> 房间 --(cr_prep 准备)--> 等房主出击
     等待 60s 仍未进局 → **先点「取消准备」**(cr_cancel) → 离开队伍(cr_leave→cr_ok)
-    → 回到虚空讨伐页(只回上一级, **不回首页**) → 重复集结/加入/准备, 最多 5 轮
+    → 回到虚空讨伐页(只回上一级, **不回首页**) → 重复集结/加入/准备, 最多 JOIN_ROUNDS 轮
+
+⚠ 2026-12-19 实跑 6 场只打 2 场, 两个真因(都已修):
+    ① 「快速加入」点击被吞 → 人还停在**队伍列表页**(cr_join + cr_refresh 都在), 旧版判
+       「未进入房间 → 退出重试」把整轮重排白烧(第 3 场 5 轮里烧掉 2 轮后整轮收工)。
+       → _where() 先判层: 房间(准备/取消准备/开始战斗/离开队伍) / 列表(快速加入/换一批)
+         / 都不在; 停在列表就**原地补点** cr_join 最多 JOIN_RETRY 发, 仍不动才刷新列表。
+    ② 关掉「操作过快」弹窗后遮罩要淡出 1~3s, 那几拍房间键全被盖住 → 连 3 拍「键全消失」
+       被当成房主已出击 → 盲点 (423,687) 正中角色卡 → 个人信息面板盖住房间卡到超时。
+       → 关弹窗后给 POPUP_SETTLE 秒重绘静默期(期间不算出击证据), 且盲点前逐一排除
+         cr_start(房主视角) / cr_x_v2(个人信息面板)。
+    ③ 房主视角(底部「开始战斗」)离队时**绝不点「取消准备」** —— 那等于替用户开局。
 
 局内(~1s 一决策, 全部判据共用一帧):
     ① 开局摆位: **只横移/上移, 绝不往下拖**(2026-12-17 用户口径, 见 _enter_position)
@@ -30,12 +41,12 @@
 用法:
     uv run python tools/cases/void_raid.py [--dry] [--max=N(覆盖今日场次目标)]
                                       [--timeout=秒(默认 5400, 最多 6 场)]
-出击目标: 每天 3 场; 周六 6 场(--max 可覆盖)。每场之间最多 5 轮集结重试。
+出击目标: 每天 3 场; 周六 6 场(--max 可覆盖)。每场之间最多 JOIN_ROUNDS(8) 轮集结重试;
+单场 8 轮都进不了局只**跳过该场**继续打后面的, 连续 SKIP_MAX(2) 场都进不了才收工。
 """
 from __future__ import annotations
 
 import sys
-import time
 from pathlib import Path
 
 import cv2
@@ -96,7 +107,10 @@ WAIT_HOST = 60              # 等房主出击的最长秒数(面板收起前)
 RAID_HANDOVER = 120         # 出击后过渡期预算(三选一/加载 → 进局)
 PICK_XY = (423, 687)        # 三选一页中间卡中心(基准坐标, 2026-11-17 实拍量得)
 FIGHT_TIMEOUT = 720         # 单局最长秒数
-JOIN_ROUNDS = 5             # 每一场之间「集结→加入→准备」的最多重试轮数
+JOIN_ROUNDS = 8             # 每一场之间「集结→加入→准备」的最多重试轮数
+JOIN_RETRY = 3              # 「快速加入」点击被吞时的原地补点次数(不退出列表页)
+POPUP_SETTLE = 2.5          # 关掉「操作过快」后画面重绘窗口(秒): 期间不判面板收起
+SKIP_MAX = 2                # 连续多少场「5 轮都进不了局」才整轮收工
 BATTLES_WEEKDAY = 3         # 每日目标出击场次(周一~周五/周日)
 BATTLES_SATURDAY = 6        # 周六翻倍
 
@@ -323,6 +337,30 @@ def back_to_crusade(sc: kit.Screen) -> bool:
     return sc.find("cr_title", TH) is not None
 
 
+ROOM_KEYS = ("cr_prep", "cr_cancel", "cr_start", "cr_leave", "cr_room")
+LIST_KEYS = ("cr_join", "cr_refresh")
+
+def _where(sc: kit.Screen) -> tuple[str, dict]:
+    """这一帧人在哪: "room"(房间里) / "list"(队伍列表) / "other"。
+
+    ⚠ 2026-12-19 实跑钉死: 「快速加入」点完 15s 还停在列表页时, 旧版直接
+      「未进入房间 → 退出重试」把整轮重排白白烧掉(第 3 场 5 轮里烧了 2 轮)。
+      要能认出「还在列表页」才能原地补点, 所以单独判层:
+        房间: 准备/取消准备(队员视角, 底部蓝键) 或 开始战斗(房主视角, 底部黄键)
+              或 离开队伍(两种视角都在)。cr_start 用独立模板 —— 它和
+              「取消准备」在 845 帧上分数分得很开(开始战斗帧: cancel 0.392 /
+              start 1.000), 不会互相冒充。
+        列表: 快速加入(0.919) / 换一批(1.000, 2026-12-19 新裁) —— 两个都在。
+    """
+    st = sc.look(*(ROOM_KEYS + LIST_KEYS), fresh=True)
+    if st["cr_prep"] is not None or st["cr_cancel"] is not None or st["cr_start"] is not None:
+        return "room", st
+    if st["cr_leave"] is not None or st["cr_room"] is not None:
+        return "room", st
+    if st["cr_join"] is not None or st["cr_refresh"] is not None:
+        return "list", st
+    return "other", st
+
 def dismiss_fast(sc: kit.Screen) -> bool:
     """关掉「操作过快，请稍后再进行尝试」弹窗(点它的绿色「确认」)。
 
@@ -356,11 +394,17 @@ def leave_room(sc: kit.Screen) -> None:
             log("先关覆盖面板(X)")
             sc.click(x, "关闭覆盖面板")
             nap(1.2)
-        c = sc.find("cr_cancel", TH)
-        if c is not None:
-            log("先点「取消准备」")
-            sc.click(c, "取消准备")
-            nap(1.2)
+        # ⚠ 2026-12-19 加守卫: 房主视角底部是「开始战斗」, 不是「取消准备」。
+        #   实测两键分数分得很开(开始战斗帧: cancel 0.392 / start 1.000), 但离队
+        #   途中一旦误点就等于**替用户开局** —— 绝不冒这个险, 有开始战斗就不点取消。
+        if sc.find("cr_start", TH) is not None:
+            log("房主视角(有「开始战斗」) → 跳过「取消准备」, 直接离开队伍")
+        else:
+            c = sc.find("cr_cancel", TH)
+            if c is not None:
+                log("先点「取消准备」")
+                sc.click(c, "取消准备")
+                nap(1.2)
         lv = sc.wait("cr_leave", 6)
         if lv is None:
             break                       # 已不在房间
@@ -397,20 +441,22 @@ def wait_host(sc: kit.Screen) -> bool:
         (卡面内容每轮变, 不做模板; 加载页/战斗场地上盲点无副作用);
       ③ 仍等不到进局才算超时 → 取消准备 + 离开队伍。
     """
-    end = time.time() + WAIT_HOST
+    end = kit.now() + WAIT_HOST
     seen_room = False
     launched = False
     gone = 0                 # 房间标识连续消失拍数
     host_gone = 0            # 准备/取消准备连续消失拍数(房主跑路转让)
     pick_left = 3
     next_pick = 0.0
-    while time.time() < end:
+    settle_until = 0.0       # 关弹窗后的重绘静默期(此期间不把「键消失」当出击证据)
+    while kit.now() < end:
         if _in_battle(sc):
             log("房主已出击 → 进局")
             return True
-        dismiss_fast(sc)     # 「操作过快」会挡住全部房间键
+        if dismiss_fast(sc):     # 「操作过快」会挡住全部房间键
+            settle_until = kit.now() + POPUP_SETTLE
         # cr_leave(离开队伍)在房间里常驻, 加入房间标识最稳
-        ui = sc.look("cr_prep", "cr_cancel", "cr_room", "cr_leave", fresh=True)
+        ui = sc.look("cr_prep", "cr_cancel", "cr_start", "cr_room", "cr_leave", fresh=True)
         # ⚠ 2026-11-27 实跑: 等出击期间房主自己跑了, 房间转手给本号 —— 底部
         # 变「开始战斗」, 准备/取消准备都消失但房间还在, 白等满 60s; 更糟的是
         # 随后离队被「操作过快」挡掉, 人留在房主房间里直接收工。
@@ -431,20 +477,43 @@ def wait_host(sc: kit.Screen) -> bool:
             seen_room = True
             gone = 0
         elif seen_room and not launched:
+            # ⚠ 2026-12-19 实跑: 关掉「操作过快」后遮罩要淡出 1~3s, 那几拍里
+            #   准备/取消准备/离开队伍**全被遮罩盖住** → 分数掉到阈值下 → 连 3 拍
+            #   「键全消失」被当成房主已出击, 随后在房间里盲点 (423,687) 正中
+            #   角色卡 → 弹出个人信息面板盖住房间, 一直卡到 60s 超时
+            #   (logs/vraid_20261219-152212.log 15:27:49~15:29:54)。
+            #   关弹窗后给一个重绘静默期, 期间的「键消失」一律不算证据(也不清零,
+            #   因为还没看到房间)。
+            if kit.now() < settle_until:
+                nap(1.0)
+                continue
             gone += 1
             # ⚠ 2026-11-22 实跑: 单帧全员未命中就判「面板收起」是假出击 —— 其实
             #   还在房间, 随后的三选一盲点正中玩家头像弹出个人信息面板, 后面全卡死。
             #   必须连续 3 拍(≈3s)房间标识全消失才算真出击。
             if gone >= 3:
                 launched = True
-                end = time.time() + RAID_HANDOVER   # 出击后另给过渡期预算
+                end = kit.now() + RAID_HANDOVER   # 出击后另给过渡期预算
                 log("房间面板已收起(连续3拍确认) → 房主已出击(等待进局/三选一)")
-        if launched and pick_left > 0 and time.time() >= next_pick:
-            # 盲点只许打在纯三选一/加载页; 房间或任何面板还在绝不盲点
-            if ui["cr_leave"] is None and sc.find("cr_x", TH_X) is None:
+        if launched and pick_left > 0 and kit.now() >= next_pick:
+            # 盲点只许打在纯三选一/加载页; 房间或任何面板还在绝不盲点。
+            # ⚠ 2026-12-19: 原守卫只查 cr_leave + cr_x, 漏了房主视角的「开始战斗」
+            #   (cr_start) 和个人信息面板(cr_x_v2, 实测 0.856~0.99) —— 一旦误判
+            #   「已出击」就会在角色卡上盲点弹出面板。现在四类证据逐一排除 + 弹窗也排除。
+            if sc.find("cr_start", TH) is not None:
+                log("⚠ 仍在房主视角(有「开始战斗」) → 本拍不盲点")
+                launched, next_pick = False, kit.now() + 3.0
+            elif sc.find("cr_x_v2", 0.82) is not None or sc.find("cr_x", TH_X) is not None:
+                log("⚠ 有覆盖面板 → 先关掉再谈三选一")
+                h = sc.find("cr_x_v2", 0.82) or sc.find("cr_x", TH_X)
+                sc.click(h, "关闭覆盖面板(等待期)")
+                nap(1.2)
+            elif ui["cr_leave"] is not None or sc.find("cr_fast", 0.85) is not None:
+                pass
+            else:
                 sc.click_base(*PICK_XY, "三选一·中间卡(盲点)")
                 pick_left -= 1
-                next_pick = time.time() + 6.0
+                next_pick = kit.now() + 6.0
         nap(1.0)
     log(f"等待 {WAIT_HOST}s 房主仍未出击 → 取消准备并退出重排")
     sc.shot("raid_host_timeout")
@@ -455,14 +524,14 @@ def wait_host(sc: kit.Screen) -> bool:
 def battle_loop(sc: kit.Screen) -> bool:
     """局内 ~1s 一决策, 直到 cr_done(挑战完成)。超时 False。"""
     slots = _anchor_slots(sc)
-    next_skill = time.time() + SKILL_FIRST
+    next_skill = kit.now() + SKILL_FIRST
     last_ship = None      # 战机停下不动伤害更高 → 非必要绝不移动
     slot_cd = [0.0, 0.0]  # 每框释放后的冷却(秒戳)
     rot = 0
-    t0 = time.time()
+    t0 = kit.now()
     last_danger_log = t0   # 危险读数落日志的上一次时刻(供下次实跑标定阈值)
-    while time.time() - t0 < FIGHT_TIMEOUT:
-        now = time.time()
+    while kit.now() - t0 < FIGHT_TIMEOUT:
+        now = kit.now()
         img = sc.grab(fresh=True)
         # 本拍战机位置(找不到就沿用上次已知位置) —— 危险判定与救援拖拽共用同一帧
         ship_now = _find_ship(sc, img) or last_ship
@@ -539,7 +608,7 @@ def battle_loop(sc: kit.Screen) -> bool:
                     nap(1.9)
                     acted = True
         # 保持 ~1s 节拍
-        nap(max(0.2, TICK - (time.time() - now)))
+        nap(max(0.2, TICK - (kit.now() - now)))
     log(f"局内等待超时({FIGHT_TIMEOUT}s)")
     sc.shot("raid_fight_timeout")
     return False
@@ -599,30 +668,74 @@ def one_attempt(sc: kit.Screen) -> bool | None:
     nap(2.0)
     dismiss_fast(sc)         # 连点集结/加入可能顶出「操作过快」挡住准备键
     # 可能直接被拉进对局(技能框出现) / 进房间 / 面板没变化
-    if sc.find("cr_skill_frame", 0.85) is not None or sc.find("cr_skill_empty", 0.85) is not None:
+    in_battle = _in_battle(sc)
+    if in_battle:
         log("快速加入直接进局")
     else:
-        prep = sc.wait("cr_prep", 8)
-        if prep is None:
-            dismiss_fast(sc)  # 「操作过快」弹窗会挡住准备键 → 关掉再摸一次
-            prep = sc.wait("cr_prep", 4)
-        if prep is None:
-            # 2026-11-22 实跑: 快速加入有时被分进「房主视角」房间 —— 底部是
-            # 「开始战斗」+「离开队伍」而非「准备」。此时点返回出不去房间,
-            # 后续轮次会卡在房里找不到「集结战斗」→ 必须走「离开队伍」退出。
-            if sc.find("cr_leave", TH) is not None or sc.find("cr_room", TH) is not None:
-                log("进房但无「准备」键(房主视角·开始战斗) → 离开队伍重试")
+        prep = None
+        for k in range(JOIN_RETRY):
+            where, st = _where(sc)
+            if where == "room":
+                prep = st["cr_prep"]          # 房主视角为 None → 交给下面的离队分支
+                break
+            if where == "list":
+                # ⚠ 2026-12-19 实跑钉死: 「快速加入」点完仍停在队伍列表页
+                #   (15:26:39 / 15:34:09 / 15:34:28 / 15:36:11 各一次, 留证
+                #   _vraid_raid_no_room.png 里「换一批」「快速加入」都在) ——
+                #   旧版直接判「未进入房间 → 退出重试」, 白烧一整轮集结, 第 3 场
+                #   5 轮里烧掉 2 轮后收工。列表页 = 点击被吞/队伍已满, 原地补点
+                #   「快速加入」最有效(不退出、不重建队伍); 补满 JOIN_RETRY 发仍未进
+                #   才刷新列表(换一批)。
+                hit = st["cr_join"] or sc.find("cr_join", TH)
+                if hit is not None:
+                    log(f"仍停在队伍列表(第 {k + 1}/{JOIN_RETRY} 补点) → 再点一次快速加入")
+                    sc.click(hit, f"快速加入(补点 {k + 1})")
+                else:
+                    # 连「快速加入」都摸不到(面板淡入/被遮) → 只刷新列表, 不猜坐标
+                    rf = st["cr_refresh"] or sc.find("cr_refresh", TH)
+                    if rf is None:
+                        log("列表页连「换一批」都摸不到 → 停手, 交给外层重排")
+                        break
+                    log(f"列表里摸不到「快速加入」(第 {k + 1}/{JOIN_RETRY}) → 换一批")
+                    sc.click(rf, "换一批")
+                    nap(0.8)
+                nap(2.0)
+                dismiss_fast(sc)
+                continue
+            # where == "other": 可能还在淡入/加载, 等一会儿再看
+            if _in_battle(sc):
+                log("快速加入直接进局")
+                in_battle = True
+                break
+            p2 = sc.wait("cr_prep", 3)
+            if p2 is not None:
+                prep = p2
+                break
+            dismiss_fast(sc)
+        if not in_battle and prep is None:
+            where, st = _where(sc)
+            if where == "room":
+                # 2026-11-22 实跑: 快速加入有时被分进「房主视角」房间 —— 底部是
+                # 「开始战斗」+「离开队伍」而非「准备」。此时点返回出不去房间,
+                # 后续轮次会卡在房里找不到「集结战斗」→ 必须走「离开队伍」退出。
+                kind = "房主视角·开始战斗" if st["cr_start"] is not None else "房间里无准备键"
+                log(f"进房但无「准备」键({kind}) → 离开队伍重试")
                 sc.shot("raid_host_room")
                 leave_room(sc)
+            elif where == "list":
+                log(f"补点 {JOIN_RETRY} 次「快速加入」仍留在队伍列表(队伍已满?) → 关列表重排")
+                sc.shot("raid_no_room")
+                back_to_crusade(sc)
             else:
                 log("未进入房间(无「准备」键) → 退出重试")
                 sc.shot("raid_no_room")
                 back_to_crusade(sc)
             return None
-        sc.click(prep, "准备")
-        nap(1.0)
-        if not wait_host(sc):
-            return None
+        if not in_battle and prep is not None:
+            sc.click(prep, "准备")
+            nap(1.0)
+            if not wait_host(sc):
+                return None
     # 进局: 摆位(只横移/上移, 绝不往下拖 —— 见 _enter_position)
     nap(2.0)                      # 等开场动画/加载
     _enter_position(sc)
@@ -664,6 +777,7 @@ def _raid_flow(sc: kit.Screen, target: int) -> bool:
     """打到 target 场出击为止; 每场之间最多 JOIN_ROUNDS 轮集结重试。"""
     fought = 0
     ok = True
+    skips = 0                # 连续「整场进不了局」的次数
     for battle in range(1, target + 1):
         log(f"—— 目标 {target} 场, 已打 {fought} 场 → 第 {battle} 场集结 ——")
         r = None
@@ -677,9 +791,22 @@ def _raid_flow(sc: kit.Screen, target: int) -> bool:
                 log("重排前已脱离虚空讨伐页 → 中止")
                 return False
         if r is None:
-            log(f"第 {battle} 场经 {JOIN_ROUNDS} 轮都未能进局(房主一直不出击?) → 收工")
+            # ⚠ 2026-12-19 实跑: 第 3 场 5 轮都进不了局就**整轮收工**(已打 2/6 场),
+            #   但那几轮里一半是「快速加入被吞」白烧的(见 one_attempt)。改善补点后
+            #   仍进不了局的场次记为「跳过该场」, 继续打后面的; 连续 SKIP_MAX 场都
+            #   进不了才认赔收工(此时基本是游戏侧没人组队/服务器异常)。
+            skips += 1
+            log(f"第 {battle} 场经 {JOIN_ROUNDS} 轮都未能进局 → 跳过该场"
+                f"(连续 {skips}/{SKIP_MAX} 场)")
             sc.shot("raid_no_battle")
-            return False
+            if skips >= SKIP_MAX:
+                log(f"连续 {skips} 场都进不了局 → 收工(已打 {fought}/{target} 场)")
+                return fought > 0 and ok
+            if sc.find("cr_title", TH) is None and not back_to_crusade(sc):
+                log("跳过前已脱离虚空讨伐页 → 中止")
+                return fought > 0 and ok
+            continue
+        skips = 0
         fought += 1
         ok = ok and bool(r)
         if battle < target:
