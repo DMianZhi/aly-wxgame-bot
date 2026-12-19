@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  # ⚠ 2026-12-19: windows-latest runner 控制台编码是 cp1252, 而项目输出全是中文 →
+  #   任何 print 中文都会抛 UnicodeEncodeError(历史 run #1~#5 全红, 与业务改动无关)。
+  #   脚本侧已在 tools/selftest/smoke.py / tools/maint/docs.py 用 wb/console.py 兜底,
+  #   这里再设一次, 覆盖后面可能新加的步骤。
+  PYTHONIOENCODING: utf-8
+  PYTHONUTF8: "1"
+
 jobs:
   check:
     # 项目强依赖 Windows（PrintWindow / pywinauto / msvcrt），Linux runner 上 import 就会挂
@@ -28,3 +36,11 @@ jobs:
 
       - name: ruff
         run: uvx ruff check wb tools
+
+      - name: 编码兜底回归（模拟 CI runner 的 cp1252 控制台）
+        # 本地终端是 UTF-8, 永远复现不了上面那个坑 → 显式把控制台编码打回 cp1252,
+        # 要求 smoke 仍能跑完(不因中文输出抛 UnicodeEncodeError)。
+        env:
+          PYTHONIOENCODING: cp1252
+          PYTHONUTF8: "0"
+        run: uv run python tools/selftest/smoke.py

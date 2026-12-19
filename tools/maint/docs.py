@@ -19,6 +19,14 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from wb.console import force_utf8  # noqa: E402
+
+# ⚠ 2026-12-19: CI windows runner 控制台是 cp1252, 中文输出会抛 UnicodeEncodeError
+#   (见 wb/console.py)。--check 的差异信息全是中文, 必须先兜住编码。
+force_utf8()
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 

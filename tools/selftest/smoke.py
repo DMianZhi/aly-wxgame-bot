@@ -12,6 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from wb.console import force_utf8  # noqa: E402
+
+# ⚠ 2026-12-19: 必须在任何 print 之前 —— CI windows runner 控制台是 cp1252,
+#   中文输出会抛 UnicodeEncodeError, 九项检查全在打印那一行挂掉(见 wb/console.py)。
+force_utf8()
+
 
 def check_config(errors: list[str]) -> None:
     try:
