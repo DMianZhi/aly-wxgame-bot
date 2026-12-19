@@ -75,6 +75,16 @@ POPUP_WAIT = 60.0                 # 启动后清弹窗的循环上限（含累�
 POPUP_IDLE = 20.0                 # 认不出的弹窗挡住时，这么久没有任何动作就留证收手
 HOME_HOLD = 4.0                   # 首页连续稳定这么久才算「清干净」（首充/活动弹窗常在进门后 2~3s 才弹）
 CLICK_GRACE = 8.0                 # 点启动页后给读条的时间，期间不补点
+# ⚠ 2026-12-20 02:32 第二次全量失败: 游戏**没退出**、直接停在内页(闯关模式页, 留证
+#   _start_start_fail_no_splash.png 上是「第十九章 仙后座」+ 底部返回/仓库/BOSS模式)。
+#   prepare 只保证「窗口存在」→ 判「已在 → 不重复拉起」; 而 enter_game 只等启动页,
+#   内页既无 lg_splash_title 也无 lg_start → 空转 46 拍后 code=1, 本批又全挂。
+#   内页必须**主动导航回首页**, 不能等启动页。
+BACK_KEY = "ral_back"             # 游戏内页通用返回键(闯关页 0.986 / 战斗帧不中)
+# ⚠ 不能用 nav_home 判内页: 实测**战斗帧** __mh19_battle758.png 上 nav_home=0.971 也命中
+#   → 拿它判会以为「停在战斗内页」并去点返回, 直接把正在打的局退掉。
+#   ral_back 在内页帧 0.986 / 战斗帧 None, 才是干净的判据。
+NAV_HOME = "nav_home"             # 仅注释保留: 见上, 不得用于内页判定
 
 PLAN = """[dry] 计划:
   没窗口 → weixin://launchapplet/ 拉起 → （福利面板/礼包弹窗，概率出现）左上角关掉
@@ -217,6 +227,17 @@ def _game_ui_present(sc: kit.Screen) -> bool:
     return any(st.values())
 
 
+def _inner_page(sc: kit.Screen) -> bool:
+    """游戏已经在内页（非启动页、非首页）→ 该主动退回首页，而不是等启动页。
+
+    判据: 有内页返回键(ral_back/nav_home) **且** 不是首页(**无 stage_btn**)、
+    也没有启动页标题。首页上 nav_home 也命中, 所以必须用 stage_btn 排除掉。
+    """
+    st = sc.look(BACK_KEY, "stage_btn", SPLASH)
+    if st.get(SPLASH) is not None or st.get("stage_btn") is not None:
+        return False
+    return st.get(BACK_KEY) is not None
+
 def enter_game(sc: kit.Screen) -> bool:
     """等启动页并点掉「点击立即启动 / 继续」，直到进入首页或出现启动弹窗。
 
@@ -227,10 +248,23 @@ def enter_game(sc: kit.Screen) -> bool:
     end = kit.now() + SPLASH_WAIT
     next_click = 0.0
     clicks = 0
+    inner_tried = False
     while kit.now() < end:
         if _game_ui_present(sc):
             log("已过启动页（首页/启动弹窗已在）")
             return True
+        # ⚠ 游戏没退出、停在内页(2026-12-20 02:32): 启动页永远等不来 → 主动退回首页。
+        #   不这么做就是空转到 SPLASH_WAIT 收 code=1, 整批用例连坐。
+        if not inner_tried and _inner_page(sc):
+            inner_tried = True
+            log("游戏停在内页（非启动页/首页）→ 先退回首页")
+            if sc.dry:
+                log("[dry] 会点内页返回键回首页")
+                return True
+            if kit.goto_home(sc):
+                log("已从内页回到首页 → 跳过启动页流程")
+                return True
+            log("内页自动回首页失败 → 继续等启动页（可能正在重开）")
         if kit.now() < next_click:
             kit.nap(0.6)
             continue

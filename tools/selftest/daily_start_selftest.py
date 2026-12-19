@@ -39,6 +39,8 @@ CLAIM = "_start_claim.png"
 LOGIN_DONE = "_start_login_done.png"
 HOME = "_start_home.png"
 NOTICE = "_start_notice.png"           # 更新公告整屏弹窗(2026-12-20 实跑留证真帧)
+INNER = "_start_inner_stage.png"       # 游戏停在内页: 闯关模式页(2026-12-20 02:33 留证)
+BATTLE = "__mh19_battle758.png"        # 战斗帧(反例: nav_home 也命中, 不许判成内页)
 
 W, H = 845, 1521                       # 夹具帧尺寸 = REF_SIZE
 
@@ -116,6 +118,41 @@ def case_notice(rp):
     good = ok and st.check_clicks("公告→首页", got, [C_NOTICE_OK], tol=8)
     return good, f"run={ok} 点击={got}(期望只点「我知道了」{C_NOTICE_OK}) 帧={rp.click_frames}"
 
+def case_inner_page(rp):
+    """⑧ 游戏没退出、停在内页(闯关模式页) → 主动回首页, 不许空等启动页。
+
+    回归 2026-12-20 02:32 第二次全量失败: prepare 只保证「窗口存在」→ 判「已在, 不重复
+    拉起」; enter_game 只等启动页(lg_splash_title), 内页两样都没有 → 空转 46 拍收 code=1,
+    整批又全挂。留证帧 _start_start_fail_no_splash.png 就是闯关模式页(第十九章 仙后座)。
+    """
+    _pin_window()
+    sc = kit.Screen(FakeRect(0, 0, W, H), th=ds.TH, dry=False, prefix="start_")
+    tried = ds._inner_page(sc)
+    ok = ds.enter_game(sc)
+    got = rp.real_clicks
+    good = tried and ok and len(got) >= 1
+    return good, f"_inner_page={tried}(期望 True) enter_game={ok} 点击={got}(期望先退回首页, 不点启动键)"
+
+def case_inner_not_battle(rp):
+    """⑩ 战斗帧不算内页 —— 判错就会把正在打的局退掉。
+
+    ⚠ 实测 fixtures/__mh19_battle758.png 上 nav_home=0.971 也命中, 所以内页判据**不能**
+      用 nav_home, 只用 ral_back(内页 0.986 / 战斗帧 None)。
+    """
+    _pin_window()
+    sc = kit.Screen(FakeRect(0, 0, W, H), th=ds.TH, dry=False, prefix="start_")
+    got = ds._inner_page(sc)
+    good = not got and not rp.real_clicks
+    return good, f"_inner_page={got}(期望 False, 战斗帧 ral_back 不中) 点击={rp.real_clicks}(期望空)"
+
+def case_inner_not_on_home(rp):
+    """⑨ 首页不算内页(否则会把首页当内页反复点返回)。"""
+    _pin_window()
+    sc = kit.Screen(FakeRect(0, 0, W, H), th=ds.TH, dry=False, prefix="start_")
+    got_inner = ds._inner_page(sc)
+    good = not got_inner and not rp.real_clicks
+    return good, f"_inner_page={got_inner}(期望 False, 首页有 stage_btn)"
+
 def case_notice_goto_home(rp):
     """⑦ goto_home 也认公告: 公告页 → 关掉 → 回首页(整批用例的兜底路径)。"""
     _pin_window()
@@ -134,9 +171,12 @@ SCENES = [
     ("⑤福利面板不在场不误击", [HOME], case_no_welfare),
     ("⑥更新公告挡住首页 → 点「我知道了」", [NOTICE, HOME], case_notice),
     ("⑦goto_home 兜底也认公告", [NOTICE, HOME], case_notice_goto_home),
+    ("⑧停在内页(闯关模式页) → 主动回首页", [INNER, HOME], case_inner_page),
+    ("⑨首页不算内页(不误点返回)", [HOME], case_inner_not_on_home),
+    ("⑩战斗帧不算内页(否则退掉正在打的局)", [BATTLE], case_inner_not_battle),
 ]
 
-NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE]
+NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE, INNER, BATTLE]
 
 if __name__ == "__main__":
     missing = [f for f in NEED if not (SHOTS_DIR / f).is_file()]
