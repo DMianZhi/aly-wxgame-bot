@@ -542,6 +542,44 @@ def case_popup_then_launch(rp):
         probs.append("真出击却走了离队路径")
     return not probs, "遮罩期不误判, 遮罩后真出击仍能认出并进局"
 
+def case_prep_fade_in(rp):
+    """L. 进房瞬间只有「离开队伍」、「准备」还没淡入 → 必须等, 不许判成房主视角。
+
+    回归 2026-12-19 17:23:34 实跑: _where 因 cr_leave 判成 room, 但那一帧 cr_prep
+    还是 None → 被当成「房主视角/无准备键」直接离开队伍, 白烧一轮集结。留证帧
+    _vraid_raid_host_room.png 上 cr_prep=0.954, 键随后就出来了。
+    """
+    probs = []
+    # 房间突变帧: 只有「离开队伍」在场 → 一个 tick 之后「准备」才淡入
+    class _Fade(_Nav):
+        def find(self, name, th=None):
+            hit = super().find(name, th)
+            if hit is None and name == "cr_prep" and self.faded:
+                return self.XY["cr_prep"] + (0.954,)
+            return hit
+        faded = False
+        def wait(self, name, timeout, interval=0.35, th=None):
+            if name == "cr_prep":
+                self.faded = True
+                return self.XY["cr_prep"] + (0.954,)
+            return super().wait(name, timeout, interval, th)
+
+    sc = _Fade({"entry": {"cr_entry"}, "list": {"cr_join", "cr_refresh"},
+                "room": {"cr_leave"}}, "entry", join_seq=["room"])
+    orig_wait_host, orig_back = vr.wait_host, vr.back_to_crusade
+    vr.wait_host = lambda s: False        # 准备点完不真等房主, 直接收
+    vr.back_to_crusade = lambda s: True
+    try:
+        vr.one_attempt(sc)
+    finally:
+        vr.wait_host, vr.back_to_crusade = orig_wait_host, orig_back
+    print(f"    点击 {sc.whats}")
+    if any("离开队伍" in w for w in sc.whats):
+        probs.append(f"「准备」还没淡入就判成房主视角离队了: {sc.whats}")
+    if "准备" not in sc.whats:
+        probs.append(f"没等到「准备」就放弃: {sc.whats}")
+    return not probs, "等「准备」淡入后正常准备, 零误离队"
+
 def case_one_attempt_host(rp):
     """K. one_attempt 进到房主视角: 走离队, 既不点准备, 也绝不点开始战斗。"""
     probs = []
@@ -580,6 +618,7 @@ SCENES = [
     ("I. 房主视角离队不点取消准备", [], _with_clock(case_host_no_cancel)),
     ("J. 遮罩后真出击仍能认出(对称)", [], _with_clock(case_popup_then_launch)),
     ("K. 进到房主视角 → 离队不点准备/不点开战", [], _with_clock(case_one_attempt_host)),
+    ("L. 「准备」淡入慢一拍 → 等它, 不误判房主", [], _with_clock(case_prep_fade_in)),
 ]
 
 if __name__ == "__main__":
