@@ -111,6 +111,7 @@ TOAST_ZONE = (180, 1340)                     # 只在中间区找瞬闪提示：
 SETTLE_BEAT = 30.0        # 前几拍的心跳间隔（自检会压小它来数拍数）
 SETTLE_BEAT_MAX = 300.0   # 退避上限：等久了别一直 30s 一行刷屏
 SETTLE_SLOW = 900.0       # 等过这么久打一行 warn（951s 是历史上见过的最长）
+WAIT_BACK_TRIES = 3       # 等待页上最多点几次「返回」才认输（2026-12-20 用户口径：别干等）
 
 PLANE_FROM = _bot.client_to_ref(406, 1180, 812, 1518)   # 战机 ≈ 底边居中
 PLANE_TO = _bot.client_to_ref(406, 225, 812, 1518)      # 拖到屏幕上部
@@ -496,20 +497,22 @@ def settle(sc: kit.Screen, timeout: float | None = None) -> tuple[bool, bool | N
        ⇒ 默认 `timeout=None` = **不设上限**，一直等到明确判定（战绩页 / 已回世界竞赛页）。
        防呆：心跳日志 + 外层 run_case 的 `default_timeout=6000s` 兜底。
 
-    ⭐ 2026-12-20 用户反馈「一直卡在这里 [5/20] 等结算中… 已 738s」：
-       那轮其实 **没卡死** —— 19:39:56 真出了战绩页（等了 951s），19:47:50 跑完 code=0 2/2。
-       但 16 分钟里心跳只重复「已 Ns」、一个字不说停在哪页，体感就是僵死。
-       真因：闪击是**异步 PvP**，局内打完后游戏先落在「进行中… / 对手还未结束比赛，
-       不妨再来一局」这个**等待页**（等真人对手打完，无上限），旧版四个判据都不认它
-       → 只能盲等。历史日志里这页出现过多次（最长 951s，其次 797s/523s/465s）。
-       现改为：①认等待页（ew_wait_hint）并在**首次**进页时打一行说明（只打一次，
-       不刷屏）；②每拍心跳报「当前在等什么」；③心跳做退避（30s→最长 300s），
-       等过 SETTLE_SLOW 再打一行 warn。**等待策略本身没改**（仍不设上限）。
+    ⭐ 2026-12-20 用户反馈「一直卡在这里 [5/20] 等结算中… 已 738s」，随后明确口径
+       **「识别到返回呗，干嘛要等」**：
+       闪击是**异步 PvP** —— 局内打完后游戏落在「进行中… / 对手还未结束比赛，不妨再来一局」
+       这个**等待页**，等的是真人对手打完（对方可能压根不打，无上限）。旧版四个判据都不认这页
+       → 只能盲等：实测这轮等了 **951s**，历史还有 797s/523s/465s。
+       现改为：**认出这页（ew_wait_hint）就点右下「返回」退出本届，不干等**。
+       那个「返回」与战绩页的返回**是同一个按钮**（wc_res_back 0.9976 @(748,1479)，
+       两页坐标逐像素一致），所以直接复用模板；点完回世界竞赛页，链路按「完成」收尾
+       （没走到战绩页 → 胜负记为 None，不是失败）。
+       限次 WAIT_BACK_TRIES 防「点了没反应还在原地」时无限点。
+       心跳保留（退避 30s→300s），但等待页已经几秒内就退掉，基本只在别的页面空转时才出现。
     """
     t0 = kit.now()
     last_beat = t0
     beat = SETTLE_BEAT
-    waiting = False                              # 是否已告知「在等对手」（只告知一次）
+    back_tries = 0                               # 等待页上已点过几次「返回」
     slow_warned = False                          # 超长 warn 也只打一次（不然每拍都刷）
     win = None
     while timeout is None or kit.now() - t0 < timeout:
@@ -545,12 +548,27 @@ def settle(sc: kit.Screen, timeout: float | None = None) -> tuple[bool, bool | N
             continue
         if sc.find('wc_title', TH_LOOSE):                       # 已回到世界竞赛页
             return True, win
-        # 等待页：**只告知，不点击**（点了也没用，对手没打完就是没打完；
-        # 「返回」会直接算弃权/退出，绝不能自己点）。
-        if not waiting and sc.find('ew_wait_hint', TH_WAIT) is not None:
-            waiting = True
-            log('  闪击是异步 PvP：局内已结束，正在等真人对手打完（这页可能很久，属正常）')
-            sc.shot('wait_opponent')
+        # 等待页：**认出就点「返回」退出本届，不干等**（2026-12-20 用户口径）。
+        # ⚠ 判层顺序: 这页上 wc_res_back 也命中 0.9976（与战绩页同一个按钮），
+        #   所以必须排在「战绩页」判据**之后** —— 战绩页靠 wc_res_win/lose 区分
+        #   （等待页上只有 0.23/0.25），顺序反了会把等待页当成战败页。
+        if sc.find('ew_wait_hint', TH_WAIT) is not None:
+            if back_tries == 0:
+                log('  闪击是异步 PvP：对手还没打完（这页可能要等很久）→ 点「返回」退出本届，不干等')
+                sc.shot('wait_opponent')
+            if back_tries >= WAIT_BACK_TRIES:
+                # 点了 N 次「返回」还在这页（可能每次都弹了确认框、或被吞点击）→
+                # 交给 to_home（它会清各种弹窗/确认框、点 nav_home/返回键，是成熟收尾路径）
+                log(f'  等待页点了 {back_tries} 次「返回」仍在本页 → 交 to_home 兜底')
+                if to_home(sc):
+                    log('  已借 to_home 退出等待页（本届按收尾处理，无战绩）')
+                    return True, None
+                log('✗ 等待页退不出去 → 停手')
+                return False, None
+            back_tries += 1
+            sc.tap('wc_res_back', th=TH_KEY, wait=3.0, tries=1,
+                   label=f'返回(等待页·第{back_tries}次)')
+            continue
         kit.nap(1.0)
     log('✗ 等结算超时')
     return False, win

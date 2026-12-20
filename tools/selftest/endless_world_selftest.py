@@ -183,41 +183,55 @@ def case_settle_reward(rp):
 
 
 def case_settle_wait(rp):
-    """⑥ 闪击异步 PvP 等待页 → 只告知不点击，等够了照常走战绩页（2026-12-20 用户反馈的就是这一页）。
+    """⑥ 闪击异步 PvP 等待页 → **认出来就点「返回」退出本届，不干等**（2026-12-20 用户口径）。
 
-    背景：logs/endless_20261220-192013.log 第 1 轮在这页上等了 **951s** 才出战绩页，
-    期间心跳只重复「已 Ns」、一个字不说停在哪页 → 用户以为卡死（其实 19:47:50 code=0 跑完了）。
+    背景：logs/endless_20261220-192013.log 第 1 轮在这页上干等了 **951s** 才出战绩页
+    （历史还有 797s/523s/465s），用户看到的是「已经等了 738s」且一个字不说停在哪页，
+    当场提出 **「识别到返回呗，干嘛要等」**。
 
-    锁死三件事：
-      ① 等待页上**零点击**（右下的「返回」会直接退出本届，绝不能自己点）；
-      ② 只告知**一次**（不是每帧刷一行）；
-      ③ 等完后战绩页仍能正常判出并点「返回」（没因等待页分支把状态机带偏）。
+    锁死四件事：
+      ① 认出等待页 → 立刻点「返回」（复用 wc_res_back，两页同一按钮 0.9976@(748,1479)）；
+      ② **不许等**：日志里不许出现「等结算中」（那是旧版干等的行为）；
+      ③ 点击只在「返回」上，不许盲点别处；
+      ④ 退出后回到世界竞赛页 → 按完成收尾（胜负 None，不是失败）。
     """
     logs: list[str] = []
     orig = ew.log
-    # 默认心跳 30s、等待页只停 40s → 只跳 1~2 拍，验不了「退避不刷屏」。
-    # 把心跳压到 1s / 上限 3s / 超长线 5s → 停 40s 虚拟秒就能看到退避与 warn 各只打一次。
-    o = (ew.SETTLE_BEAT, ew.SETTLE_BEAT_MAX, ew.SETTLE_SLOW)
-    ew.SETTLE_BEAT, ew.SETTLE_BEAT_MAX, ew.SETTLE_SLOW = 1.0, 3.0, 5.0
     try:
         ew.log = lambda m: logs.append(str(m))
-        # ⚠ 必须传 None（与实跑口径一致）: 心跳只在 timeout is None 时才打，
-        #   传 90.0 会一行心跳都没有 → 「退避/不刷屏」就无从断言（上一版就此假 FAIL）。
         ok, win = ew.settle(_sc(), timeout=None)
     finally:
         ew.log = orig
-        ew.SETTLE_BEAT, ew.SETTLE_BEAT_MAX, ew.SETTLE_SLOW = o
-    # ⚠ 只认「告知行」本身: 心跳文案里也含「异步 PvP 等待页」，
-    #   用子串 '异步 PvP' 会把 11 行心跳一起数进来（上一版就此假 FAIL）。
     told = [m for m in logs if m.strip().startswith('闪击是异步 PvP')]
     beats = [m for m in logs if '等结算中' in m]
-    warns = [m for m in logs if '⚠ 已等' in m]
-    # 停 40s、心跳 1→2→3→3… 不退避会打 40 拍 → 断言 <20 能抓住「退避被改回固定间隔」的回归。
-    throttled = len(beats) < 20
-    good = (ok and win is False and len(told) == 1 and throttled and len(warns) == 1
-            and not any('点击' in m for m in logs if '等对手' in m))
-    return good, (f"ok={ok} 胜负={win}(期望 False) 告知次数={len(told)}(期望 1) "
-                  f"心跳={len(beats)}行(要求 <20: 退避生效) 超长warn={len(warns)}(期望 1)")
+    clicks = rp.real_clicks
+    # 只允许点「返回」那一个坐标（±8px）
+    only_back = all(abs(x - 748) <= 8 and abs(y - 1479) <= 8 for x, y in clicks)
+    good = ok and win is None and len(told) == 1 and not beats and only_back and len(clicks) >= 1
+    return good, (f"ok={ok} 胜负={win}(期望 None) 告知={len(told)}次 点击={clicks}"
+                  f"(必须只有返回 748,1479) 心跳={len(beats)}行(必须 0: 不干等)")
+
+def case_settle_wait_stuck(rp):
+    """⑦ 等待页点「返回」没反应 → 限次后交 to_home 兜底，不许无限点、不许干等。
+
+    防的是「点了 N 次还在原页」：真实场景是每点一次弹一个确认框、或被吞点击。
+    """
+    logs: list[str] = []
+    orig = ew.log
+    o_home = ew.to_home
+    calls = []
+    try:
+        ew.log = lambda m: logs.append(str(m))
+        ew.to_home = lambda sc: (calls.append(1), True)[1]     # 兜底路径：假装回首页成功
+        ok, win = ew.settle(_sc(), timeout=None)
+    finally:
+        ew.log = orig
+        ew.to_home = o_home
+    back = [m for m in logs if 'to_home 兜底' in m]
+    good = (ok and win is None and len(calls) == 1 and len(back) == 1
+            and len(rp.real_clicks) == ew.WAIT_BACK_TRIES)
+    return good, (f"ok={ok} 胜负={win}(期望 None) 点返回={len(rp.real_clicks)}次"
+                  f"(期望 {ew.WAIT_BACK_TRIES}) to_home 兜底={len(calls)}次(期望 1)")
 
 def case_settle_already(rp):
     """⑤ 已回到世界竞赛页 → settle 直接返回，一次都不点。"""
@@ -470,9 +484,12 @@ SCENES = [
     ("结算页继续 → 战绩页返回", [F["settle"], F["lose"]], case_settle),
     ("奖励页领取 → 战绩页返回", [F["reward"], F["lose"]], case_settle_reward),
     ("已回世界竞赛页不重复点", [F["arena"]], case_settle_already),
-    # 等待页停 40s 虚拟秒（够跳 2 拍心跳）再翻成战绩页：验「只告知一次 + 零点击 + 不刷屏」
-    ("闪击等待页(异步 PvP) → 只告知不点击",
-     [F["wait"], F["wait"], F["lose"]], case_settle_wait, {0: 20.0, 1: 20.0}),
+    # 等待页 → 立刻点「返回」退出本届（2026-12-20 用户口径：别干等）；再回世界竞赛页
+    ("闪击等待页(异步 PvP) → 点返回退出, 不干等",
+     [F["wait"], F["wait"], F["arena"]], case_settle_wait),
+    # 点返回没反应（每次都被吞/弹确认框）→ 限次后交 to_home 兜底
+    ("等待页点返回没反应 → 限次后 to_home 兜底",
+     [F["wait"]] * 5, case_settle_wait_stuck),
     ("dry 零副作用", [F["hi"]], case_dry),
     ("挑战币已满 → 正常收尾(不判失败)", [F["arena"]], case_capped),
     ("并发锁互斥", [F["arena"]], case_lock),
