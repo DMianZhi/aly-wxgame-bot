@@ -244,7 +244,13 @@ def _dismiss_exp_over(sc: kit.Screen, hit=None) -> None:
     kit.nap(0.8)
 
 
-STOP_ALL = -3   # refine_row_s → run_tab/run: 「经验过多」→ 停止整个用例(用户口径)
+STOP_ALL = -3   # refine_row_s → run_tab/run: 停止整个用例(用户口径)
+#   ⭐ 2026-12-20 新增第二种触发: **「所选经验材料不足」= 经验见底** → 同样全停。
+#   用户口径: 「识别到经验不足就结束案例, 不用继续案例了」。
+#   旧行为是「关弹窗、本行放弃、继续下一行」(2026-10-31 口径) —— 实跑
+#   logs/sadv_20261220-200315.log 与 quickadv 20:01~20:03 那几轮证明: 经验是**全账号
+#   共享**的, 第一行见底后每一行都会照样弹它, 而每行都要白走一整轮(清零→加料→选经验
+#   →点黄键, ~35s)才失败。见底一次就收工, 与「经验过多」同一个出口。
 
 # ⚠ 2026-10-14 修好(用户提供真帧 shots/_sadv_exp_over_bar.png)。曾经踩的坑:
 #   旧 templates/exp_over_text.png **裁错了** —— 它其实是提示条上的蓝色「调整材料」按钮
@@ -300,6 +306,24 @@ def _exp_over(sc: kit.Screen, img=None) -> bool:
         return False
     return _bot.match_adaptive(frame, tpl, TH_EXPOVER) is not None
 
+
+_STOPPED = False        # 本轮是否被 STOP_ALL 停过(收尾文案据此区分「边界」与「没料」)
+
+def _stop_why() -> str:
+    """STOP_ALL 的原因（只用来说日志，两种出口的文案不同）。"""
+    return "经验不足(材料见底)" if qa._LOW_STOP else "经验过多"
+
+def _stop_if_low(r: int) -> int:
+    """qa.skip_if_mat_popup 的结果 → 本用例的返回码。
+
+    qa 那边命中「所选经验材料不足」时会置 qa._LOW_STOP(经验是全账号共享的, 见 qa 注释);
+    这里把它翻成 STOP_ALL, 让 run_tab/run 直接收工。没见底就原样返回 REFINE_SKIP
+    (只丢本行)。
+    """
+    if qa._LOW_STOP:
+        log("⚠ 经验见底 → 停止 S 装升蓝(本轮及后续页签全部跳过)")
+        return STOP_ALL
+    return r
 
 def refine_row_s(sc: kit.Screen) -> int:
     """S 装一行: 全槽清零 → 绿槽(无则白槽)+1 → 自动选经验 → 快速进阶。
@@ -383,10 +407,11 @@ def refine_row_s(sc: kit.Screen) -> int:
                 log("⚠ 弹出「经验过多」提示 → 经验已够, 升蓝到此为止(停止整个用例)")
                 _dismiss_exp_over(sc)
                 return STOP_ALL
-            # ⭐ 2026-10-31 用户口径: 「所选经验材料不足」→ 关弹窗, 本行放弃, **继续下一行**
+            # ⭐ 2026-12-20 用户口径: 「所选经验材料不足」= 经验见底 → 关弹窗(零消耗)后
+            #   **整个用例收工**(同「经验过多」出口), 不再逐行白试。
             r = qa.skip_if_mat_popup(sc, rnd)
             if r is not None:
-                return r
+                return _stop_if_low(r)
             return -1
         # 二次确认弹窗(可能因「今日不再提示」被勾过而不出现) → 只点绿确认, 不碰勾选框
         for _ in range(6):
@@ -401,11 +426,11 @@ def refine_row_s(sc: kit.Screen) -> int:
                 break
             if qa._find(sc, "claim_btn", qa.TH_CLAIM) is not None:
                 break
-            # ⭐ 2026-10-31 用户口径: 「所选经验材料不足」弹窗 → 点蓝「选择经验」+ 面板 X 关掉,
-            #   本行放弃, 继续下一行(绝不点绿「快速扫荡」= 花扫荡资源)。
+            # 「所选经验材料不足」弹窗 → 点蓝「选择经验」+ 面板 X 关掉(绝不点绿「快速扫荡」
+            #   = 花扫荡资源); 2026-12-20 起见底即全停(见 _stop_if_low)。
             r = qa.skip_if_mat_popup(sc, rnd)
             if r is not None:
-                return r
+                return _stop_if_low(r)
             kit.nap(0.8)
         # ⚠ 2026-10-30 实跑(logs/sadv_20261030-164209.log): 「恭喜获得」弹层入场有
         #   ~4s 的飞入/闪光动画, 期间 claim_btn 被亮幕压到 0.92 阈值下 —— 旧 tries=4
@@ -523,11 +548,11 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
         got = refine_row_s(sc)
         if got == STOP_ALL:
             # 2026-10-12 用户口径: 经验已满 = 所有 S 装都升不了, **后面的页签也不必跑了**
-            log(f"⚠ 页签「{label}」因「经验过多」停手 → X 回背包, 后续页签全部跳过")
+            log(f"⚠ 页签「{label}」因「{_stop_why()}」停手 → X 回背包, 后续页签全部跳过")
             qa._close_any(sc)
             return STOP_ALL
         if got == qa.REFINE_SKIP:
-            log(f"页签「{label}」跳过该行(经验材料不足) → 处理下一行")
+            log(f"页签「{label}」跳过该行(槽位数量不可信) → 处理下一行")
             qa._close_any(sc)
             continue
         if got < 0:
@@ -552,6 +577,8 @@ PLAN = """[dry] 计划:
 
 
 def run(sc: kit.Screen, args: kit.Args) -> bool:
+    global _STOPPED
+    _STOPPED = False
     if sc.dry:
         log("[dry] 计划输出:")
         log(PLAN)
@@ -560,21 +587,29 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     if not qa.to_bag(sc):
         log("✗ 进不了背包 → 停手")
         return False
+    qa._LOW_STOP = False          # 跨用例共享的标志: 每轮开头必须复位(上一轮见底过不算)
     cap = max(1, args.max or 1)
     total = 0
     for tab, label in qa.TABS:
         log(f"========== 页签「{label}」 ==========")
         got = run_tab(sc, tab, label, cap)
         if got == STOP_ALL:
-            log(f"⚠ 「经验过多」→ 直接收工(后续页签全部跳过), 累计升蓝 {total} 次")
+            _STOPPED = True
+            log(f"⚠ 「{_stop_why()}」→ 直接收工(后续页签全部跳过), 累计升蓝 {total} 次")
             break
         total += got
         log(f"页签「{label}」完成, 累计升蓝 {total} 次")
         if got < 0:
             log("⚠ 页签返回异常 → 停止后续页签")
-    log(f"页签跑完, 合计升蓝 {total} 次")
-    if total == 0:
+    if qa._LOW_STOP or (total == 0 and _STOPPED):
+        # 见底/经验过多都是**资源边界**, 不是故障 → 记为做到当前边界(与 clear_stamina 的
+        # no_affordable 同款口径), 且必须说清是哪种, 别混成「没有可升蓝的 S 装」。
+        log(f"本次升蓝 {total} 次后「{_stop_why()}」→ 记为做到当前边界(不是失败)")
+    elif total == 0:
+        log("页签跑完, 合计升蓝 0 次")
         log("本次没有可升蓝的 S 装(可能都升完了) → 视为完成")
+    else:
+        log(f"页签跑完, 合计升蓝 {total} 次")
     return True
 
 

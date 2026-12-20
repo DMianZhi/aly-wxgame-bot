@@ -68,7 +68,14 @@ REF = (814, 1507)        # 模板与坐标的实测帧尺寸
 NAP_UI = 0.7             # 普通界面反应(用户明确要求加快 → 每次点击后都有 page() 复判兜底)
 NAP_FAST = 0.08          # ± 连点间隔
 NAP_OPEN = 1.2           # 点开详情页/关页
-REFINE_SKIP = -2         # refine_row: 成本闸门不过 / 材料不足 → 跳过该行(不是错误)
+REFINE_SKIP = -2         # refine_row: 成本闸门不过 / 未选料 → 跳过该行(不是错误)
+# ⭐ 2026-12-20 用户口径: 「识别到经验不足就结束案例, 不用继续案例了」。
+#   经验材料是**全账号共享**资源 —— 第一行弹出「所选经验材料不足」就说明这管经验见底,
+#   后面的行/页签必然同样弹它。旧行为是「本行放弃、继续下一行」(2026-10-31 口径):
+#   实跑 logs/quickadv_20261220-195833.log 20:01:51 / 20:02:26 / 20:02:51 连弹三次,
+#   每次照样走完「调整数量→清零→加料→选经验→点黄键」一整轮(~35s)才失败 → 纯浪费。
+#   现在: 第一次见到它 → 关弹窗(零消耗) → 置 _LOW_STOP → run_tab/run 立刻停, 后续全跳。
+_LOW_STOP = False        # True = 本轮已判「经验不足」→ 整个用例收工（不是只丢一行）
 EXPLOW_PICK = (280, 914)  # 兜底: 材料不足弹窗里「选择经验」蓝键中心(基准坐标, 模板失配时用)
 COST_IOU = 0.70           # 闸门门限。实测: 真帧 5538(2026-12-15 重裁) 1.000; 事故帧 43966 0.386
 #   ⚠ 2026-12-15 真机全线误拦(用户: 「识别不到 5538, 一直跳过」): 00:41 那轮每行都读到
@@ -232,10 +239,18 @@ def skip_if_exp_low(sc: kit.Screen, rnd: int = 0) -> int | None:
     """"点击没落到预期按钮"时的一次兜底判定: 是材料不足弹窗 → 关它并返回 REFINE_SKIP。
 
     返回 None = 不是该弹窗(调用方按原逻辑当错误处理)。
+
+    ⭐ 2026-12-20 口径变更: 命中即置 `_LOW_STOP` —— 经验见底, **整个用例收工**,
+      不再「本行放弃、继续下一行」(旧口径见上面 REFINE_SKIP 注释里的实跑代价)。
+      返回值仍是 REFINE_SKIP, 好处是已完成的轮次(done)照旧不丢(2026-11-23 那个
+      「合并成功却记 0」的坑), 收工由上层看 `_LOW_STOP` 决定。
     """
+    global _LOW_STOP
     if not exp_low(sc):
         return None
-    log(f"⚠ 第 {rnd} 轮弹出「所选经验材料不足，无法快速进阶」→ 关掉弹窗, 本行收手(继续下一行)")
+    _LOW_STOP = True
+    log(f"⚠ 第 {rnd} 轮弹出「所选经验材料不足，无法快速进阶」→ **经验见底**, "
+        f"关掉弹窗后整个用例收工(后面的行/页签不会再试)")
     if not dismiss_exp_low(sc, note=f"r{rnd}"):
         log("✗ 材料不足弹窗关不掉 → 交给上层留证停手")
     return REFINE_SKIP
@@ -292,8 +307,10 @@ def dismiss_exp_no_pick(sc: kit.Screen, *, note: str = "") -> bool:
 def skip_if_mat_popup(sc: kit.Screen, rnd: int = 0) -> int | None:
     """「点击没落到预期按钮」时的统一兜底：两种材料相关弹窗都收掉、本行放弃。
 
-    ① 「尚未选择经验材料」(没选料就按了黄键) → 点「取消进阶」
-    ② 「所选经验材料不足」→ 原 skip_if_exp_low（点蓝「选择经验」+ 面板 X）
+    ① 「尚未选择经验材料」(没选料就按了黄键) → 点「取消进阶」, **只丢本行**
+       (这是流程失误, 与「经验见底」无关: 关掉还能接着处理下一行)
+    ② 「所选经验材料不足」→ 原 skip_if_exp_low（点蓝「选择经验」+ 面板 X）,
+       并且**整个用例收工**(经验是全账号共享的, 见 _LOW_STOP)
     返回 None = 两种都不在场（调用方按原逻辑当错误处理）。
     """
     if exp_no_pick(sc):
@@ -1461,9 +1478,22 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
             sc.shot("fail_detail")
             break
         got = refine_row(sc)
-        if got == REFINE_SKIP:
-            log(f"页签「{label}」跳过该行(成本闸门/经验材料不足) → 处理下一行")
+        # ⚠ 见底必须**先判标志、再判返回值**: refine_row 里「选经验/自动选择/选料确认」
+        #   那几处 `_tap` 失败是用 `return -1 if r is None else done` 收尾的 —— 命中
+        #   材料不足时返回的是**已完成的 done(≥0)**, 不是 REFINE_SKIP。只认返回值会把
+        #   「见底」当成「本行进阶成功」接着处理下一行, 正好漏掉主路径。
+        if _LOW_STOP:
             _close_any(sc)
+            if got > 0:                        # 见底前已做完的轮次不能丢(2026-11-23 的坑)
+                n += got
+                log(f"页签「{label}」见底前已完成进阶 {got} 次(累计 {n})")
+            # 经验见底 → 后面的行/页签必然同样弹「所选经验材料不足」,
+            # 再试一遍只是白烧 35s×N(实跑连弹 3 次就是这个代价) → 直接停。
+            log(f"⚠ 经验见底(已关弹窗, 零消耗) → 页签「{label}」收手, 后续行与页签全部跳过")
+            break
+        if got == REFINE_SKIP:
+            _close_any(sc)
+            log(f"页签「{label}」跳过该行(成本闸门) → 处理下一行")
             continue
         if got < 0:
             sc.shot("fail_refine")
@@ -1479,8 +1509,9 @@ def run_tab(sc: kit.Screen, tab: str, label: str, cap: int) -> int:
 _GATE_BLOCKS = 0        # 本轮被成本闸门拦下的行数(收尾据此区分「闸门全拦」与「真的没绿装」)
 
 def run(sc: kit.Screen, args: kit.Args) -> bool:
-    global _GATE_BLOCKS
+    global _GATE_BLOCKS, _LOW_STOP
     _GATE_BLOCKS = 0
+    _LOW_STOP = False
     cap = int(args.max or 6)
     only = (args.type or "").strip()          # --type=僚机 只跑单页签(避开命令超时上限)
     tabs = [t for t in TABS if (not only) or only in (t[0], t[1])]
@@ -1514,9 +1545,19 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     for tab, label in tabs:
         log(f"========== 页签「{label}」 ==========")
         total += run_tab(sc, tab, label, cap)
+        if _LOW_STOP:
+            log(f"⚠ 「经验材料不足」→ 直接收工(后续页签全部跳过), 累计进阶 {total} 次")
+            break
         log(f"页签「{label}」完成, 累计进阶 {total} 次")
-    log(f"页签跑完, 合计进阶 {total} 次")
-    if total == 0 and _GATE_BLOCKS:
+    if _LOW_STOP:
+        # 用例判成功: 经验见底是**资源边界**, 不是故障(与 clear_stamina 的
+        # no_affordable 同款口径 —— 到边界就记「清到当前边界」而不判失败)。
+        log(f"本次进阶 {total} 次后经验材料见底 → 记为做到当前边界(不是失败)")
+    else:
+        log(f"页签跑完, 合计进阶 {total} 次")
+    if _LOW_STOP:
+        pass                      # 已在上面的「见底」分支说清楚了, 不再叠一句「没绿装可进阶」
+    elif total == 0 and _GATE_BLOCKS:
         # ⚠ 2026-12-15: 字模过时那轮 11 行全被闸门拦下, 收尾却报「没有可进阶的绿装(可能已被
         #   清理干净) → 视为完成」—— 明明什么都没干却报成功, 和「体力清空剩 60+ 报成功」同款。
         #   拦下本身是口径允许的(非 5538 的行就该跳), 所以不判失败, 但必须**说清楚**是闸门拦的。

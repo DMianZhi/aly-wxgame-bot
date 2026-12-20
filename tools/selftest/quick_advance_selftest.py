@@ -308,7 +308,9 @@ def case_exp_low(rp):
     两张该帧尺寸的图给 MiniSc(点击即换帧的假 Screen), 断言:
       ① 弹窗帧判 True；② 「关掉后」帧(把弹窗区抹成详情页底色)判 False；
       ③ 关闭路径 = 点蓝「选择经验」→ 点 X，**绝不点**绿「快速扫荡」、不点领取；
-      ④ skip_if_exp_low 返回 REFINE_SKIP(本行放弃、继续下一行, 不是报错)。
+      ④ skip_if_exp_low 返回 REFINE_SKIP, 并把 _LOW_STOP 置 True(**经验见底 → 整个用例
+        收工**, 2026-12-20 用户口径: 「识别到经验不足就结束案例, 不用继续案例了」;
+        返回值仍是 REFINE_SKIP 是为了不丢已完成的 done, 见 qa 注释)。
     """
     img = rp.imgs[0]
     clean = img.copy()
@@ -328,12 +330,99 @@ def case_exp_low(rp):
 
     pts1, pts2 = sc1.taps, sc2.taps
     bad = near(pts2, C_EXPLOW_SWEEP)
-    good = (hit_dlg and not hit_clean and closed and skip == qa.REFINE_SKIP
+    low = qa._LOW_STOP
+    qa._LOW_STOP = False
+    good = (hit_dlg and not hit_clean and closed and skip == qa.REFINE_SKIP and low
             and not bad and len(pts1) == 2 and len(pts2) == 2)
     return good, (f"弹窗帧判={hit_dlg}(期望 True) 关掉后判={hit_clean}(期望 False) "
                   f"关闭成功={closed} skip={skip}(期望 {qa.REFINE_SKIP}) "
+                  f"见底标志={low}(期望 True) "
                   f"点击={pts1} 误点快速扫荡={bad}(期望空)")
 
+
+def case_low_stop_tab(rp):
+    """⑥c 经验见底 → **本页签立刻收手**, 不再「本行放弃、继续下一行」(2026-12-20 用户口径)。
+
+    实跑代价(logs/quickadv_20261220-195833.log): 20:01:51 / 20:02:26 / 20:02:51 连弹三次
+    「所选经验材料不足」, 每次都照样走完「调整数量→清零→加料→选经验→点黄键」一整轮(~35s)
+    才失败 —— 经验是全账号共享的, 第一行见底就等于后面每一行都见底。
+
+    断言: _LOW_STOP=True 时,
+      ① 只挑过一次行(break, 不是 continue);
+      ② 依旧 `_close_any` 关掉详情页(别把游戏留在详情页上连坐后续用例);
+      ③ **两种返回值都要认**: refine_row 走「选经验/自动选择/选料确认」那条主路径时
+         命中材料不足是 `return done`(≥0), 只有兜底路径才返回 REFINE_SKIP ——
+         第一版只认 REFINE_SKIP 正好漏掉主路径, 这里两种都跑;
+      ④ done>0 时见底前完成的次数不能丢(2026-11-23「合并成功却记 0」的坑)。
+    """
+    from unittest import mock
+
+    def run_once(ret):
+        """按指定的 refine_row 返回值跑一次 run_tab, 返回 (页签进阶数, 挑行数, 关页数)。"""
+        qa._LOW_STOP = False
+        calls = {"pick": 0, "close": 0}
+
+        def fake_refine(sc):
+            qa._LOW_STOP = True            # 模拟 skip_if_exp_low 命中
+            return ret
+
+        def fake_pick(sc, visited):
+            calls["pick"] += 1
+            return 1100
+
+        def fake_close(sc):
+            calls["close"] += 1
+            return True
+
+        sc = _sc(rp)
+        with mock.patch.object(qa, "to_list", lambda *_a, **_k: True), \
+                mock.patch.object(qa, "pick_row", fake_pick), \
+                mock.patch.object(qa, "_open_detail", lambda *_a, **_k: True), \
+                mock.patch.object(qa, "refine_row", fake_refine), \
+                mock.patch.object(qa, "_close_any", fake_close), \
+                mock.patch.object(qa, "row_sig", lambda *_a, **_k: None), \
+                mock.patch.object(sc, "shot", lambda *_a, **_k: None):
+            n = qa.run_tab(sc, "plane", "战机", 6)
+        low = qa._LOW_STOP
+        qa._LOW_STOP = False
+        return n, calls["pick"], calls["close"], low
+
+    n_skip, pick_skip, close_skip, low_skip = run_once(qa.REFINE_SKIP)
+    n_done, pick_done, close_done, low_done = run_once(2)     # 主路径: 见底前已做完 2 轮
+
+    ok_skip = (n_skip == 0 and pick_skip == 1 and close_skip == 1 and low_skip)
+    ok_done = (n_done == 2 and pick_done == 1 and close_done == 1 and low_done)
+    good = ok_skip and ok_done
+    return good, (f"[返回 -2] 进阶={n_skip}(期望 0) 挑行={pick_skip}(期望 1) "
+                  f"关页={close_skip}(期望 1) 标志={low_skip} | "
+                  f"[返回 done=2 主路径] 进阶={n_done}(期望 2, 见底前的不能丢) "
+                  f"挑行={pick_done}(期望 1: 见过底就 break) 关页={close_done}(期望 1) "
+                  f"标志={low_done}")
+
+def case_low_stop_run(rp):
+    """⑥d 经验见底 → **后续页签全部跳过**(四个页签只碰第一个)。
+
+    一个页签见底后还去跑另外三个, 每个都要先「进列表→扫列表」再撞同一堵墙 —— 纯浪费。
+    """
+    from unittest import mock
+
+    qa._LOW_STOP = False
+    seen: list[str] = []
+
+    def fake_tab(sc, tab, label, cap):
+        seen.append(label)
+        qa._LOW_STOP = True            # 第一个页签就撞「经验见底」
+        return 0
+
+    sc = _sc(rp)
+    with mock.patch.object(qa, "to_bag", lambda *_a, **_k: True), \
+            mock.patch.object(qa, "run_tab", fake_tab), \
+            mock.patch.object(sc, "shot", lambda *_a, **_k: None):
+        ok = qa.run(sc, kit.Args())
+    qa._LOW_STOP = False
+    good = ok and seen == ["战机"]
+    return good, (f"run={ok}(期望 True: 见底是资源边界, 不判失败) "
+                  f"跑过的页签={seen}(期望 ['战机']: 后续全跳)")
 
 def case_no_pick(rp):
     """⑭ 2026-12-13「尚未选择经验材料」弹窗: 认出 → 点「取消进阶」关掉 → 放弃本行。
@@ -681,7 +770,12 @@ def main() -> int:
     ok_fix = ensure_fixtures()
     # 不依赖「整轮帧组」的场景: 只吃 EXPLOW 一帧(缺帧则本场景 SKIP, 其余照跑)
     scenes = [
-        ("材料不足弹窗 → 关掉、本行放弃(2026-10-31)", [EXPLOW], case_exp_low),
+        ("材料不足弹窗 → 关掉 + 见底(2026-12-20 全停)", [EXPLOW], case_exp_low),
+        # ⚠ 这两个是**纯控制流**断言(识别层全打桩), 只要一张能建 Screen 的真帧就够 ——
+        #   刻意不用 DETAIL(_qa_s4_row6), 那套整轮帧组本地/仓库都没有 → 会一直 SKIP,
+        #   等于断言根本没跑(本次两个新场景第一版就是这么被 SKIP 掉的)。
+        ("经验见底 → 本页签立刻收手(不再逐行白试)", [GATE_POS], case_low_stop_tab),
+        ("经验见底 → 后续页签全部跳过", [GATE_POS], case_low_stop_run),
         ("未选料弹窗 → 取消进阶关掉、本行放弃(2026-12-13)", [NOPICK], case_no_pick),
         ("成本闸门(金币≠5538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
         ("成本闸门真帧正样本(真 5538 必须放行, 2026-12-15 误拦)", [GATE_POS], case_cost_gate_real),

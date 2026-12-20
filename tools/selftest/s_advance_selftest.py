@@ -100,6 +100,55 @@ TABS = [
      "全行皆蓝品质 → 一行都不点(用户指认「第二行这个都没有白绿装」的那帧)"),
 ]
 
+def _case_low_stop(rp):
+    """经验见底 → **整个用例收工**（2026-12-20 用户口径）。
+
+    旧行为（2026-10-31 口径）是「关弹窗、本行放弃、继续下一行」；实跑证明经验是
+    **全账号共享**的，第一行见底后每一行都会照样弹同一堵墙，而每行都要白走一整轮
+    ~35s（logs/sadv_20261220-200315.log 与 quickadv 20:01~20:03 数轮）。
+    现在 qa.skip_if_mat_popup 命中「所选经验材料不足」时置 qa._LOW_STOP，
+    s_advance._stop_if_low 把它翻成 STOP_ALL → run_tab/run 直接收工。
+
+    断言（纯控制流，识别层打桩）：
+      ① _LOW_STOP 置位时 refine_row_s 返回 STOP_ALL（不是 REFINE_SKIP）；
+      ② 未置位时原样返回 REFINE_SKIP（未选料那种「只丢本行」的情况不能被连坐）；
+      ③ run 见到 STOP_ALL → 一个页签就收工，后续页签全跳，且判成功。
+    """
+    from unittest import mock
+
+    from tools.cases import quick_advance as qa      # sa.qa 是同一模块, 显式导入更清楚
+    stopped = sa._stop_why
+
+    # ① 见底 → STOP_ALL
+    qa._LOW_STOP = True
+    got_low = sa._stop_if_low(qa.REFINE_SKIP)
+    # ② 没见底 → 原样 REFINE_SKIP
+    qa._LOW_STOP = False
+    got_skip = sa._stop_if_low(qa.REFINE_SKIP)
+    qa._LOW_STOP = False
+
+    # ③ run 层：第一个页签 STOP_ALL → 后续全跳
+    seen: list[str] = []
+
+    def fake_tab(sc, tab, label, cap):
+        seen.append(label)
+        qa._LOW_STOP = True
+        return sa.STOP_ALL
+
+    sc = _Sc(rp.imgs[0])
+    sc.dry = False
+    with mock.patch.object(qa, "to_bag", lambda *_a, **_k: True), \
+            mock.patch.object(sa, "run_tab", fake_tab), \
+            mock.patch.object(sc, "shot", lambda *_a, **_k: None, create=True):
+        ok = sa.run(sc, sa.kit.Args())
+    qa._LOW_STOP = False
+    good = (got_low == sa.STOP_ALL and got_skip == qa.REFINE_SKIP
+            and ok and seen == ["战机"])
+    return good, (f"见底→{got_low}(期望 STOP_ALL={sa.STOP_ALL}) "
+                  f"未见底→{got_skip}(期望 {qa.REFINE_SKIP}) "
+                  f"run={ok}(期望 True) 跑过的页签={seen}(期望 ['战机']) "
+                  f"(stop_why={stopped()})")
+
 if __name__ == "__main__":
     st.run_one("s_advance 离线自检（列表页预筛 + 详情页判料，零消耗）",
                [(f"页签「{lb}」{note}", [fr], _case(ex, lb))
@@ -118,4 +167,7 @@ if __name__ == "__main__":
 
                # 页签选中态(2026-10-30 实跑: 只裁了一种状态的页签模板 → 「找不到战机页」)
                + [(f"页签选中态「{lb}」", [fr], _case_tab(_TAB_IDX[lb], lb))
-                  for lb, fr, _e, _n in TABS])
+                  for lb, fr, _e, _n in TABS]
+
+               # 2026-12-20 用户口径: 经验见底 → 整个用例收工(不再逐行白试)
+               + [("经验见底 → 全停(后续页签全跳)", ["_sadv_user_detail.png"], _case_low_stop)])
