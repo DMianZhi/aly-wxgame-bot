@@ -92,6 +92,7 @@ TH_KEY = 0.90        # 绝大多数按键/页签/入口（实测命中 0.97~1.00
 TH_LOOSE = 0.88      # 低对比元素：关闭 X(grp_x) / 标题牌(wc_title, fdlg_title)
 TH_JOIN = 0.92       # 「参赛💎20」（同页有相似键，要抬阈值）
 TH_DEAD = 0.92       # 局内「对手已击败」角标
+TH_WAIT = 0.90       # 闪击等待页底部提示条（自匹配 1.000 / 次高 0.639 / 293 张同尺寸帧最高误命中 0.436）
 
 # ---------------------------------------------------------------- 常量
 
@@ -102,6 +103,14 @@ BATTLE_MAX = 210.0                           # 局内最长等待秒数（兜底
 SCORE_POLL = 10.0                            # 得分轮询间隔（逐格读数比模板匹配贵，没必要每秒读）
 TOAST_BRIGHT = 150                           # 瞬闪提示探测：相对背景的亮度增量阈值
 TOAST_ZONE = (180, 1340)                     # 只在中间区找瞬闪提示：上方计时器、下方按键都会闪
+
+# 等结算心跳（2026-12-20 用户反馈「一直卡在这里」）
+#   实测 logs/endless_20261220-192013.log: 第 1 轮在**闪击等待页**（「进行中…」+「对手还未结束
+#   比赛」）上等了 951s 才出战绩页，期间心跳只重复「已 Ns」，一个字没说是哪一页 → 看着就像僵死。
+#   行为不变（用户口径：不设上限，一直等），只把黑箱变可读 + 不再每 30s 刷一行。
+SETTLE_BEAT = 30.0        # 前几拍的心跳间隔（自检会压小它来数拍数）
+SETTLE_BEAT_MAX = 300.0   # 退避上限：等久了别一直 30s 一行刷屏
+SETTLE_SLOW = 900.0       # 等过这么久打一行 warn（951s 是历史上见过的最长）
 
 PLANE_FROM = _bot.client_to_ref(406, 1180, 812, 1518)   # 战机 ≈ 底边居中
 PLANE_TO = _bot.client_to_ref(406, 225, 812, 1518)      # 拖到屏幕上部
@@ -485,16 +494,37 @@ def settle(sc: kit.Screen, timeout: float | None = None) -> tuple[bool, bool | N
        「领取」，而旧 `timeout=180` 只剩 14s → 点完「继续」下一轮循环立即超时，
        误报「等结算超时」（用户反馈就是这个）。
        ⇒ 默认 `timeout=None` = **不设上限**，一直等到明确判定（战绩页 / 已回世界竞赛页）。
-       防呆：每 30s 打一次心跳日志（避免看着像卡死）+ 外层 run_case 的
-       `default_timeout=6000s` 兜底。
+       防呆：心跳日志 + 外层 run_case 的 `default_timeout=6000s` 兜底。
+
+    ⭐ 2026-12-20 用户反馈「一直卡在这里 [5/20] 等结算中… 已 738s」：
+       那轮其实 **没卡死** —— 19:39:56 真出了战绩页（等了 951s），19:47:50 跑完 code=0 2/2。
+       但 16 分钟里心跳只重复「已 Ns」、一个字不说停在哪页，体感就是僵死。
+       真因：闪击是**异步 PvP**，局内打完后游戏先落在「进行中… / 对手还未结束比赛，
+       不妨再来一局」这个**等待页**（等真人对手打完，无上限），旧版四个判据都不认它
+       → 只能盲等。历史日志里这页出现过多次（最长 951s，其次 797s/523s/465s）。
+       现改为：①认等待页（ew_wait_hint）并在**首次**进页时打一行说明（只打一次，
+       不刷屏）；②每拍心跳报「当前在等什么」；③心跳做退避（30s→最长 300s），
+       等过 SETTLE_SLOW 再打一行 warn。**等待策略本身没改**（仍不设上限）。
     """
     t0 = kit.now()
     last_beat = t0
+    beat = SETTLE_BEAT
+    waiting = False                              # 是否已告知「在等对手」（只告知一次）
+    slow_warned = False                          # 超长 warn 也只打一次（不然每拍都刷）
     win = None
     while timeout is None or kit.now() - t0 < timeout:
-        if timeout is None and kit.now() - last_beat >= 30.0:
+        el = kit.now() - t0
+        if timeout is None and kit.now() - last_beat >= beat:
             last_beat = kit.now()
-            log(f'  等结算中… 已 {kit.now() - t0:.0f}s（无尽非固定时长，不设上限）')
+            beat = min(beat * 2, SETTLE_BEAT_MAX)      # 退避：等越久越少刷
+            on_wait = sc.find('ew_wait_hint', TH_WAIT) is not None
+            what = ('等对手打完（异步 PvP 等待页）' if on_wait
+                    else '等结算页出现（游戏内动画/加载）')
+            log(f'  等结算中… 已 {el:.0f}s · {what}（不设上限）')
+            if el >= SETTLE_SLOW and not slow_warned:
+                slow_warned = True
+                log(f'  ⚠ 已等 {el:.0f}s（历史最长 951s）—— 若远超这个数就该怀疑真卡了，'
+                    '可 Ctrl+C 后看 shots/_endless_*.png')
         w = sc.find('wc_res_win', TH_KEY)
         lose = sc.find('wc_res_lose', TH_KEY)
         if (w or lose) and sc.find('wc_res_back', TH_KEY):
@@ -515,6 +545,12 @@ def settle(sc: kit.Screen, timeout: float | None = None) -> tuple[bool, bool | N
             continue
         if sc.find('wc_title', TH_LOOSE):                       # 已回到世界竞赛页
             return True, win
+        # 等待页：**只告知，不点击**（点了也没用，对手没打完就是没打完；
+        # 「返回」会直接算弃权/退出，绝不能自己点）。
+        if not waiting and sc.find('ew_wait_hint', TH_WAIT) is not None:
+            waiting = True
+            log('  闪击是异步 PvP：局内已结束，正在等真人对手打完（这页可能很久，属正常）')
+            sc.shot('wait_opponent')
         kit.nap(1.0)
     log('✗ 等结算超时')
     return False, win

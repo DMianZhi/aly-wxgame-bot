@@ -51,9 +51,14 @@ from wb import endless_buy as eb  # 2026-12-08: 买道具已拆到 wb/endless_bu
 F = {
     "lo": "bscore_3263612.png",       # 局内 得分 3263612（< 400万）
     "hi": "bscore_4092602.png",       # 局内 得分 4092602（≥ 400万）
-    "settle": "_ew_settle.png",       # 本次得分页（按钮「继续」）
-    "reward": "_ew_reward.png",       # 闪击「恭喜获得」奖励页（按钮「领取」）——2026-10-09 实跑真帧
-    "win": "_ew_result_win.png",      # 战绩页 挑战胜利（按钮「返回」）
+    "settle": "_ew_settle.png",       # 本次得分页（按钮「继续」）——待补: 库里没有，场景④仍 SKIP
+    "reward": "_ew_reward.png",       # 闪击「恭喜获得」奖励页——待补: 库里没有，场景⑤仍 SKIP
+    # ⚠ 2026-12-20: 原夹具 `_ew_settle.png` / `_ew_reward.png` / `_ew_result_win.png`
+    #   在库里**根本不存在** → 场景④⑤长期 [SKIP] 而没人发现（分母排 SKIP，看着全绿）。
+    #   现用 2026-12-20 实跑真帧补齐: `_ew_result_lose.png` 是那一轮的真战绩页
+    #   （wc_res_lose 0.9915 / wc_res_back 0.9976），场景改为验「挑战失败」分支。
+    "lose": "_ew_result_lose.png",   # 战绩页 挑战失败（按钮「返回」）
+    "wait": "_ew_wait_opponent.png", # 闪击异步 PvP 等待页（「对手还未结束比赛」）
     "arena": "exp_world.png",         # 世界竞赛页（wc_title 0.981）
 }
 
@@ -176,6 +181,43 @@ def case_settle_reward(rp):
     good = ok and near and win is True
     return good, f"奖励页→战绩: ok={ok} 点击={got} 期望≈{exp} 胜负={win}(期望 True)"
 
+
+def case_settle_wait(rp):
+    """⑥ 闪击异步 PvP 等待页 → 只告知不点击，等够了照常走战绩页（2026-12-20 用户反馈的就是这一页）。
+
+    背景：logs/endless_20261220-192013.log 第 1 轮在这页上等了 **951s** 才出战绩页，
+    期间心跳只重复「已 Ns」、一个字不说停在哪页 → 用户以为卡死（其实 19:47:50 code=0 跑完了）。
+
+    锁死三件事：
+      ① 等待页上**零点击**（右下的「返回」会直接退出本届，绝不能自己点）；
+      ② 只告知**一次**（不是每帧刷一行）；
+      ③ 等完后战绩页仍能正常判出并点「返回」（没因等待页分支把状态机带偏）。
+    """
+    logs: list[str] = []
+    orig = ew.log
+    # 默认心跳 30s、等待页只停 40s → 只跳 1~2 拍，验不了「退避不刷屏」。
+    # 把心跳压到 1s / 上限 3s / 超长线 5s → 停 40s 虚拟秒就能看到退避与 warn 各只打一次。
+    o = (ew.SETTLE_BEAT, ew.SETTLE_BEAT_MAX, ew.SETTLE_SLOW)
+    ew.SETTLE_BEAT, ew.SETTLE_BEAT_MAX, ew.SETTLE_SLOW = 1.0, 3.0, 5.0
+    try:
+        ew.log = lambda m: logs.append(str(m))
+        # ⚠ 必须传 None（与实跑口径一致）: 心跳只在 timeout is None 时才打，
+        #   传 90.0 会一行心跳都没有 → 「退避/不刷屏」就无从断言（上一版就此假 FAIL）。
+        ok, win = ew.settle(_sc(), timeout=None)
+    finally:
+        ew.log = orig
+        ew.SETTLE_BEAT, ew.SETTLE_BEAT_MAX, ew.SETTLE_SLOW = o
+    # ⚠ 只认「告知行」本身: 心跳文案里也含「异步 PvP 等待页」，
+    #   用子串 '异步 PvP' 会把 11 行心跳一起数进来（上一版就此假 FAIL）。
+    told = [m for m in logs if m.strip().startswith('闪击是异步 PvP')]
+    beats = [m for m in logs if '等结算中' in m]
+    warns = [m for m in logs if '⚠ 已等' in m]
+    # 停 40s、心跳 1→2→3→3… 不退避会打 40 拍 → 断言 <20 能抓住「退避被改回固定间隔」的回归。
+    throttled = len(beats) < 20
+    good = (ok and win is False and len(told) == 1 and throttled and len(warns) == 1
+            and not any('点击' in m for m in logs if '等对手' in m))
+    return good, (f"ok={ok} 胜负={win}(期望 False) 告知次数={len(told)}(期望 1) "
+                  f"心跳={len(beats)}行(要求 <20: 退避生效) 超长warn={len(warns)}(期望 1)")
 
 def case_settle_already(rp):
     """⑤ 已回到世界竞赛页 → settle 直接返回，一次都不点。"""
@@ -425,9 +467,12 @@ SCENES = [
     ("局内: 闪效假阳性不许拖（只走超时兜底）",
      [F["hi"], F["lo"], F["lo"]], case_transient, {0: HOLD_HI}),
     ("局内: 全程未达标 → 超时兜底拖顶", [F["lo"]], case_never),
-    ("结算页继续 → 战绩页返回", [F["settle"], F["win"]], case_settle),
-    ("奖励页领取 → 战绩页返回", [F["reward"], F["win"]], case_settle_reward),
+    ("结算页继续 → 战绩页返回", [F["settle"], F["lose"]], case_settle),
+    ("奖励页领取 → 战绩页返回", [F["reward"], F["lose"]], case_settle_reward),
     ("已回世界竞赛页不重复点", [F["arena"]], case_settle_already),
+    # 等待页停 40s 虚拟秒（够跳 2 拍心跳）再翻成战绩页：验「只告知一次 + 零点击 + 不刷屏」
+    ("闪击等待页(异步 PvP) → 只告知不点击",
+     [F["wait"], F["wait"], F["lose"]], case_settle_wait, {0: 20.0, 1: 20.0}),
     ("dry 零副作用", [F["hi"]], case_dry),
     ("挑战币已满 → 正常收尾(不判失败)", [F["arena"]], case_capped),
     ("并发锁互斥", [F["arena"]], case_lock),
