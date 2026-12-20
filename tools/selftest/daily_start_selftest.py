@@ -39,6 +39,8 @@ CLAIM = "_start_claim.png"
 LOGIN_DONE = "_start_login_done.png"
 HOME = "_start_home.png"
 NOTICE = "_start_notice.png"           # 更新公告整屏弹窗(2026-12-20 实跑留证真帧)
+WX_POPUP = "_start_welfare_popup.png"  # 福利弹窗+面板都在(1145x1521, 2026-12-20 14:38 留证帧)
+WX_PANEL = "_start_welfare_panel.png"  # 弹窗已关、只剩面板(1145x1521, 点掉 X 后真帧)
 INNER = "_start_inner_stage.png"       # 游戏停在内页: 闯关模式页(2026-12-20 02:33 留证)
 BATTLE = "__mh19_battle758.png"        # 战斗帧(反例: nav_home 也命中, 不许判成内页)
 
@@ -50,12 +52,31 @@ C_LOGIN_CLAIM = (450, 1300)            # 累计登录「领取奖励」
 C_REWARD_CLAIM = (432, 1292)           # 恭喜获得「领取」(claim_btn)
 C_LOGIN_X = (787, 279)                 # 累计登录右上 X
 C_NOTICE_OK = (427, 1329)              # 更新公告「我知道了」蓝键中心
+C_WX_X = (174, 513)                    # 福利弹窗左上角 X（标题中心 (419,520) + (-245,-7)）
+C_WX_X2 = (169, 513)                   # 同上·第 2 次换落点 (-5,0)
+C_WX_X3 = (179, 510)                   # 同上·第 3 次换落点 (+5,-3)
+C_WX_COLLAPSE = (54, 37)               # 福利面板左上角「收起侧栏」
 
 
 def _pin_window() -> None:
     """把窗口替身按 **845x1521** 报（replay 默认 814x1507，和夹具口径不符）。"""
     _bot.find_game_window = lambda *a, **k: FakeRect(0, 0, W, H, hwnd=1)
 
+
+def _pin_by_frame(rp) -> None:
+    """窗口替身按**当前帧的真实尺寸**报。
+
+    福利层夹具是 1145x1521（面板展开态），首页夹具是 845x1521 —— 收面板后微信会把窗口
+    缩回 423~845，所以窗口尺寸必须跟着帧走，否则 close_welfare 的抓帧尺寸预检会一直重抓。
+    """
+    import cv2
+
+    sizes = []
+    for p in rp.paths:
+        im = cv2.imread(str(p))
+        sizes.append((im.shape[1], im.shape[0]) if im is not None else (W, H))
+    _bot.find_game_window = lambda *a, **k: FakeRect(
+        0, 0, *sizes[min(rp.idx, len(sizes) - 1)], hwnd=1)
 
 def case_full(rp):
     """① 全链路: 启动页 → 首充 → 累计登录 → 恭喜领取 → 关页 → 首页。"""
@@ -162,6 +183,35 @@ def case_notice_goto_home(rp):
     good = ok and st.check_clicks("goto_home 关公告", got, [C_NOTICE_OK], tol=8)
     return good, f"goto_home={ok} 点击={got}(期望先点「我知道了」)"
 
+def case_welfare_close(rp):
+    """⑪ 福利弹窗+面板在场 → 点 X 关弹窗 → 点「收起側栏」收面板（正常路径）。
+
+    回归 2026-12-20 14:38「今日启动失败」: 那一跑 close_welfare **零日志零点击**就
+    静默返回 False → 窗口一直卡在微信最小宽度 1145x1521 → 两次调窗口都失败 → code=1。
+    这里用当时的两张留证帧回放: popup=1.000 / panel=0.875 的帧必须点 X，
+    X 关掉后的面板帧（panel=1.000）必须点收起。
+    """
+    _pin_by_frame(rp)
+    sc = kit.Screen(FakeRect(0, 0, 1145, 1521), th=ds.TH, dry=False, prefix="start_")
+    touched = ds.close_welfare(sc)
+    got = rp.real_clicks
+    good = touched and st.check_clicks("福利层", got, [C_WX_X, C_WX_COLLAPSE], tol=8)
+    return good, f"touched={touched} 点击={got}(期望 X {C_WX_X} → 收起 {C_WX_COLLAPSE})"
+
+def case_welfare_x_fallback(rp):
+    """⑫ X 连续点不掉 → 降级改点「收起側栏」（连面板带弹窗一起收）。
+
+    兜底链的最后一道: 弹窗一直不消失时不能死盯 X 点（旧版就是点到超时为止），
+    WX_X_TRIES 次之后必须换动作。
+    """
+    _pin_by_frame(rp)
+    sc = kit.Screen(FakeRect(0, 0, 1145, 1521), th=ds.TH, dry=False, prefix="start_")
+    touched = ds.close_welfare(sc)
+    got = rp.real_clicks
+    want = [C_WX_X, C_WX_X2, C_WX_X3, C_WX_COLLAPSE]
+    good = touched and st.check_clicks("X 点不掉→降级收面板", got, want, tol=8)
+    return good, f"touched={touched} 点击={got}(期望 3 次 X 后收起 {C_WX_COLLAPSE})"
+
 SCENES = [
     ("①全链路(启动→首充→累计登录→领取→关页→首页)", [SPLASH, NEWBIE, LOGIN, CLAIM,
                                                         LOGIN_DONE, HOME], case_full),
@@ -174,9 +224,13 @@ SCENES = [
     ("⑧停在内页(闯关模式页) → 主动回首页", [INNER, HOME], case_inner_page),
     ("⑨首页不算内页(不误点返回)", [HOME], case_inner_not_on_home),
     ("⑩战斗帧不算内页(否则退掉正在打的局)", [BATTLE], case_inner_not_battle),
+    ("⑪福利弹窗+面板 → 点 X → 收起側栏", [WX_POPUP, WX_PANEL, HOME], case_welfare_close),
+    ("⑫X 点不掉 → 降级收面板",
+     [WX_POPUP, WX_POPUP, WX_POPUP, WX_PANEL, HOME], case_welfare_x_fallback),
 ]
 
-NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE, INNER, BATTLE]
+NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE, INNER, BATTLE,
+        WX_POPUP, WX_PANEL]
 
 if __name__ == "__main__":
     missing = [f for f in NEED if not (SHOTS_DIR / f).is_file()]

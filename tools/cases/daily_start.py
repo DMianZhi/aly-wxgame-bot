@@ -69,6 +69,22 @@ COLLAPSE_ICON = (54, 37)          # 微信小游戏窗口左上角「收起侧�
 WX_X_FROM_TITLE = (-245, -7)      # 福利弹窗标题中心 → 左上角 X 中心（2026-12-13 实测 419,520 → 174,513）
 WX_POPUP_TH = 0.80
 WX_PANEL_TH = 0.85
+# ⚠ 2026-12-20 14:38 「今日启动失败」真因: 这一层以前**一次没命中就 break**, 静默返回
+#   False —— 日志里连一行「福利层」都没有, 只能事后量留证帧才看出「当时其实在场」。
+#   实测(2026-12-20 19:00 真机复现): 同帧 popup=1.000, 点 (174,513) 后 1.6s 弹窗掉到
+#   0.43(已关)、面板仍 1.000; 再点「收起侧栏」→ 窗口 1145x1521 → 423x1523, 随后
+#   set_client_size 一次就到位 845x1521。所以「点不动」是假象, 坑在
+#   「没探到就放过 + 无日志」。
+WX_PROBE = 3                     # 一次没命中时多探几帧(弹窗淡入 / 微信正在改尺寸的中间态)
+WX_PROBE_GAP = 0.4
+WX_GRAB_TRIES = 3                # 抓帧尺寸与窗口矩形不符 → 重抓(1:1 匹配对尺寸零容忍)
+WX_ROUNDS = 7                    # 面板/弹窗最多处理几轮(每轮一次动作)
+WX_X_TRIES = 3                   # X 最多点几次(第 2 次起换落点), 点不掉就降级收面板
+WX_X_JITTER = ((0, 0), (-5, 0), (5, -3))   # X 落点微调(浮层动画中可能吃掉某一点)
+WX_VERIFY = 0.9                  # 点完 X 等多久再看弹窗还在不在
+# 福利面板展开时微信给的最小客户区宽度(实测 1145~1329)。调窗口后宽度仍 >= 它,
+# 就说明面板还开着 —— 此时那个「收起侧栏」图标位置是微信固定像素, 可以盲点。
+WX_MIN_W = 900
 LAUNCH_TIMEOUT = 90.0             # 拉起后等窗口出现的上限（微信要转十几秒）
 SPLASH_WAIT = 60.0                # 等启动页出现 / 点掉启动按钮的上限
 POPUP_WAIT = 60.0                 # 启动后清弹窗的循环上限（含累计登录领取）
@@ -152,45 +168,111 @@ def _scroll_onscreen(sc: kit.Screen) -> None:
         log(f"窗口在屏幕外(x={rect.x}) → 已挪到 ({new.x},{new.y})")
 
 
+def _grab_synced(sc: kit.Screen):
+    """抓一帧，且保证位图尺寸 == 当前窗口矩形；做不到就重试几次，最后返回 None。
+
+    ⚠ 2026-12-20: 微信在面板展开/淡入时会**自己改窗口尺寸**（实测 602x1143 →
+      1329x1145 → 1145x1521）。微信侧 UI 固定像素、走原生 1:1 匹配，位图与
+      find_game_window 报的矩形差一点就必然失配 —— 旧版把它当成「模板不在场」，
+      于是零点击、窗口永远收不回 845。尺寸不符不能算「不在场」，只能算「没抓到」。
+    """
+    for i in range(WX_GRAB_TRIES):
+        if not _sync_rect(sc):
+            log("游戏窗口不见了")
+            return None
+        img = sc.grab(fresh=True)
+        if img is not None:
+            gw, gh = img.shape[1], img.shape[0]
+            if (gw, gh) == (sc.w, sc.h):
+                return img
+            log(f"抓帧 {gw}x{gh} 与窗口 {sc.w}x{sc.h} 不符 → 重抓({i + 1}/{WX_GRAB_TRIES})")
+        else:
+            log(f"抓帧为空 → 重抓({i + 1}/{WX_GRAB_TRIES})")
+        kit.nap(0.3)
+    return None
+
 def close_welfare(sc: kit.Screen) -> bool:
     """关掉微信侧「福利」面板 + 「有1个礼包可领取」弹窗；返回是否动过手。
 
     ⚠ 这层是**概率出现**（用户口径：不是每天都有），所以判据要能干净地「不在场 → 零点击」。
     先点弹窗自己的左上角 X（用户明确要求），再点窗口左上角「收起侧栏」把面板收起来 ——
     面板不收，窗口最小宽度 ~1145，根本调不到 845。
+
+    2026-12-20 三条改动（针对 14:38 那次「零日志零点击就放过」）:
+      1. **每轮必落日志**（帧尺寸 + 弹窗/面板分数），不再有黑箱；
+      2. **没命中不是终局**：还没动过手时先多探 WX_PROBE 帧（弹窗在淡入 / 微信正在改
+         尺寸），探完仍不在场才干净地判「不在场 → 不点」；
+      3. **X 点不掉要有降级**：连点 WX_X_TRIES 次（第 2 次起换落点）弹窗还在，就改点
+         「收起侧栏」—— 它会把整块面板连弹窗一起收掉（实测窗口 1145→423）。
     """
     touched = False
-    for _ in range(5):
+    miss = 0
+    x_tries = 0
+    for rnd in range(1, WX_ROUNDS + 1):
         _scroll_onscreen(sc)
-        img = sc.grab(fresh=True)
+        img = _grab_synced(sc)
+        if img is None:
+            log("福利层: 抓不到与窗口同尺寸的帧 → 停手（请手动看一眼微信侧）")
+            break
         popup = _raw_find(img, WX_POPUP, WX_POPUP_TH)
-        if popup is not None:
-            x = popup[0] + WX_X_FROM_TITLE[0]
-            y = popup[1] + WX_X_FROM_TITLE[1]
+        panel = _raw_find(img, WX_PANEL, WX_PANEL_TH)
+        log(f"福利层第{rnd}轮: 帧 {img.shape[1]}x{img.shape[0]} · "
+            + (f"弹窗 {popup[2]:.3f}@{popup[0]},{popup[1]}" if popup
+               else "弹窗 无(0.000)")
+            + " · "
+            + (f"面板 {panel[2]:.3f}@{panel[0]},{panel[1]}" if panel
+               else "面板 无(0.000)"))
+
+        if popup is None and panel is None:
+            if touched:
+                break                        # 已经处理干净
+            if miss + 1 < WX_PROBE:          # 还没动过手: 可能在淡入, 再探几帧
+                miss += 1
+                kit.nap(WX_PROBE_GAP)
+                continue
+            log(f"福利面板/弹窗不在场（探了 {miss + 1} 帧均未命中）→ 不点")
+            break
+        miss = 0
+
+        # 1) 弹窗自己的左上角 X（首选；点不掉才降级去收面板）
+        if popup is not None and x_tries < WX_X_TRIES:
+            dx, dy = WX_X_JITTER[min(x_tries, len(WX_X_JITTER) - 1)]
+            x = popup[0] + WX_X_FROM_TITLE[0] + dx
+            y = popup[1] + WX_X_FROM_TITLE[1] + dy
             if sc.dry:
                 log(f"[dry] 会点福利弹窗左上角 X @({x},{y})")
                 return True
-            sc.click_at(x, y, "福利弹窗左上角 X（关闭）")
+            sc.click_at(x, y, "福利弹窗左上角 X（关闭）"
+                        + (f"·第{x_tries + 1}次" if x_tries else ""))
             touched = True
-            kit.nap(0.9)
+            x_tries += 1
+            kit.nap(WX_VERIFY)
             continue
-        if _raw_find(img, WX_PANEL, WX_PANEL_TH) is not None:
-            if sc.dry:
-                log(f"[dry] 会点左上角收起福利面板 @{COLLAPSE_ICON}")
-                return True
-            sc.click_at(*COLLAPSE_ICON, "福利面板左上角「收起」")
-            touched = True
-            kit.nap(1.0)
-            continue
-        break
-    return touched
+        if popup is not None:
+            log(f"X 已点 {x_tries} 次弹窗仍在 → 降级改点「收起侧栏」（连面板一起收）")
 
+        # 2) 收起侧栏：弹窗关了 / 本来没弹窗 / X 点不掉时的降级
+        if sc.dry:
+            log(f"[dry] 会点左上角收起福利面板 @{COLLAPSE_ICON}")
+            return True
+        sc.click_at(*COLLAPSE_ICON, "福利面板左上角「收起」")
+        touched = True
+        kit.nap(1.0)
+    else:
+        log(f"福利层处理 {WX_ROUNDS} 轮仍未清干净 → 留给调窗口重试")
+    return touched
 
 # ---------------------------------------------------------------- 窗口
 def fit_window(sc: kit.Screen) -> bool:
-    """客户区调成标准 845x1521 + 外框贴屏幕左侧；被最小宽度卡住时先收面板再试。"""
+    """客户区调成标准 845x1521 + 外框贴屏幕左侧；被最小宽度卡住时先收面板再试。
+
+    ⚠ 2026-12-20 14:38 失败: 只给了 2 次机会, 而第 1 次失败后调的 close_welfare 当时
+      静默零点击(见其注释) → 第 2 次必然还是 1145x1521 → 直接 code=1。
+      现在: 3 次机会 + 失败后先 close_welfare, 仍收不住就**盲点一次「收起侧栏」**
+      （窗口还 >= WX_MIN_W 宽就说明面板一定展开着, 那个图标位置是微信固定像素, 不会误点）。
+    """
     want = (CONF.standard_w, CONF.standard_h)
-    for attempt in (1, 2):
+    for attempt in (1, 2, 3):
         if not _sync_rect(sc):      # ⚠ 必须用窗口**当前**矩形，别拿 open_screen 的旧值
             log("游戏窗口不见了")
             return False
@@ -210,11 +292,19 @@ def fit_window(sc: kit.Screen) -> bool:
             sc._invalidate()
             log(f"窗口已调好: 客户区 {new.w}x{new.h} @({new.x},{new.y})")
             return True
+        got_w = new.w if new else 0
         log(f"调完实际是 {new.w if new else '?'}x{new.h if new else '?'}"
             "（微信最小宽度卡住 → 福利面板还没收掉？）")
-        close_welfare(sc)
+        if new is not None:
+            sc.rect = new
+            sc._invalidate()
+        if not close_welfare(sc) and got_w >= WX_MIN_W:
+            # 福利层一个都没探到, 但窗口仍是最小宽度态 → 面板确实展开着, 盲点收起图标
+            log(f"窗口仍有 {got_w} 宽但没探到面板 → 盲点一次「收起侧栏」@{COLLAPSE_ICON}")
+            sc.click_at(*COLLAPSE_ICON, "福利面板左上角「收起」（盲点兜底）")
+            kit.nap(1.0)
+    log("窗口调不到 845x1521（微信侧福利面板可能还开着）")
     return False
-
 
 # ---------------------------------------------------------------- 启动页
 def _game_ui_present(sc: kit.Screen) -> bool:
