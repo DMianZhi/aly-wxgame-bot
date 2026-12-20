@@ -60,6 +60,8 @@ CLOSED_NEG = "_hb_probe_neg_countdown.png"  # 同一行但是「挑战截止时�
 
 # ---- 合成帧(噪声底 + 真模板, 只在缺文件时生成) ----
 IN_BATTLE = "_hyn_in_battle.png"          # 局内空白(battle_skill 不命中 → 走兜底坐标)
+WON = "_hyn_won.png"                      # 详情页 + 「挑战成功」绿标(DETAIL0 贴真模板, 只验分支)
+DIALOG_SYN = "_hyn_dialog.png"            # 详情页 + 确认弹窗(贴 hyper_start/蓝X) —— 合成进局链路用
 REVIVE = "_hyn_revive.png"                # 复活弹窗
 RESULT = "_hyn_result.png"                # 结算页
 
@@ -93,6 +95,32 @@ def ensure_fixtures() -> bool:
         made.append(name)
     if made:
         print(f"[生成] 合成夹具 {', '.join(made)}（噪声底 + 真模板）")
+    if not (SHOTS_DIR / WON).is_file():
+        # 「打完回详情页、绿标已刷出」的合成帧: 真帧 + 真模板贴上去。
+        # ⚠ 这类贴图只用来验**分支**(有没有查绿标), 不能当模板健康度证据 ——
+        #   自己验自己天然满分(hyper_125 就是这么烂了一个月没人发现的)。
+        base = cv2.imread(str(SHOTS_DIR / DETAIL0))
+        t = cv2.imread(str(TEMPLATE_PATH("hyper_done")))
+        if base is not None and t is not None:
+            th_, tw_ = t.shape[:2]
+            cx, cy = 700, 700
+            base[cy - th_ // 2:cy - th_ // 2 + th_, cx - tw_ // 2:cx - tw_ // 2 + tw_] = t
+            cv2.imwrite(str(SHOTS_DIR / WON), base)
+            made.append(WON)
+    if not (SHOTS_DIR / DIALOG_SYN).is_file():
+        # 合成「确认弹窗」帧(真帧 DETAIL0 + 真模板贴图)：__hyp4_01_dialog.png 本机已丢，
+        # 而进局链路(进局确认/绿标/不虚报)必须离线跑得到。⚠ 只验分支，不验模板健康度。
+        base = cv2.imread(str(SHOTS_DIR / DETAIL0))
+        if base is not None:
+            for tpl, (cx, cy) in (("hyper_start", (441, 1000)),
+                                  ("popup_blue_x", (761, 538))):
+                t = cv2.imread(str(TEMPLATE_PATH(tpl)))
+                if t is None:
+                    continue
+                th_, tw_ = t.shape[:2]
+                base[cy - th_ // 2:cy - th_ // 2 + th_, cx - tw_ // 2:cx - tw_ // 2 + tw_] = t
+            cv2.imwrite(str(SHOTS_DIR / DIALOG_SYN), base)
+            made.append(DIALOG_SYN)
     need_real = [HYPER0, DETAIL0, DETAIL1, DIALOG, FIGHT_T0, NODIALOG]
     missing = [f for f in need_real if not (SHOTS_DIR / f).is_file()]
     if missing:
@@ -166,13 +194,41 @@ def case_fight_one(rp):
 
     帧序: DETAIL0(hyper_chal) --点击挑战--> DIALOG(hyper_start 确认键)
       --点击确认--> IN_BATTLE(技能/爆弹兜底坐标) → REVIVE → RESULT
-      --继续--> DETAIL0(hyper_chal 复现 = 打完)。
+      --继续--> WON(DETAIL0 + 「挑战成功」绿标 = 真打赢了)。
     夹具推进靠点击(click 会翻帧)。
     """
     bh.FIGHT_TIMEOUT = 90
     ok = bh.fight_one(_sc())
     clicked = rp.real_clicks
     return ok and len(clicked) >= 4, f"fight_one={ok} 点击={clicked}"
+
+
+def case_no_entry(rp):
+    """④ 回归 2026-12-20 事故: 点完确认画面**还停在详情页** → 绝不能判「打完」。
+
+    旧版在这里 2s 就收工: out_of_battle 看见「超限挑战」按钮就报「回详情页=打完」,
+    整场记为完成, 技能/爆弹/复活一下都没点(真机日志: 结算 0 张 / 复活 0 / 爆弹 0 发)。
+    现在进局确认等不到 → 按「未开打」收工 + 留证 battle_not_entered。
+    """
+    bh.FIGHT_TIMEOUT = 90
+    orig = bh.battle.ENTER_TIMEOUT
+    bh.battle.ENTER_TIMEOUT = 3.0          # 虚拟秒: 别让自检白等 30s
+    try:
+        ok = bh.fight_one(_sc())
+    finally:
+        bh.battle.ENTER_TIMEOUT = orig
+    shots = rp.shots
+    hit = any("battle_not_entered" in t for t in shots)
+    return (not ok) and hit, f"fight_one={ok}(期望 False) 留证={shots}"
+
+
+def case_no_win_mark(rp):
+    """⑤ 回归: 打完回详情页但**没有**「挑战成功」绿标 → 按未完成计(不许虚报)。"""
+    bh.FIGHT_TIMEOUT = 90
+    ok = bh.fight_one(_sc())
+    shots = rp.shots
+    hit = any("hyper_no_win_mark" in t for t in shots)
+    return (not ok) and hit, f"fight_one={ok}(期望 False) 留证={shots}"
 
 
 class Walker:
@@ -379,8 +435,13 @@ def case_dry(rp):
 SCENES = [
     ("判页+名条 ROI(真帧)", [HYPER0, DETAIL0, DETAIL1, NODIALOG, FIGHT_T0, IN_BATTLE], case_pages),
     ("确认弹窗: start 优先、绝不点蓝X", [DIALOG], case_dialog_priority),
-    ("fight_one 主链路(挑战→确认→局内→结算)",
-     [DETAIL0, DIALOG, IN_BATTLE, REVIVE, RESULT, DETAIL0, DETAIL0, DETAIL0], case_fight_one),
+    ("fight_one 主链路(挑战→确认→局内→结算→绿标)",
+     [DETAIL0, DIALOG_SYN, IN_BATTLE, REVIVE, RESULT, WON, WON, WON, WON, WON], case_fight_one),
+    ("进局确认: 停在详情页不算打完(2026-12-20 事故)",
+     [DETAIL0, DIALOG_SYN, DETAIL0, DETAIL0, DETAIL0], case_no_entry),
+    ("没有「挑战成功」绿标 → 按未完成(不虚报)",
+     [DETAIL0, DIALOG_SYN, IN_BATTLE, REVIVE, RESULT,
+      DETAIL0, DETAIL0, DETAIL0, DETAIL0], case_no_win_mark),
     ("walk 双向扫掠: 起点#6 反向 6 场", [DETAIL0], case_walk_reverse),
     ("walk: 已击败绿标跳过(#3/#5)", [DETAIL0], case_walk_skip_done),
     ("walk: 无「挑战已截止」零出击", [DETAIL0], case_walk_skip_no_closed),

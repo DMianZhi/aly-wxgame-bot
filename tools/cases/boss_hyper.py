@@ -7,8 +7,8 @@
     --(hyper_stn_* 铭牌)--> 详情页(刺针·XX, 普通/超限两档)
     --(切换箭头「下一个/上一个」扫掠 6 个 boss)--> 依次「超限挑战」(hyper_chal)
     --> 确认弹窗「是否开始挑战?」(hyper_start 黄键) --> 局内
-    --> 每 5.2s 点右下技能 + 每 30s 点左下爆弹(battle_nuke, CD 30s)
-        → 阵亡复活(钻石20) → 装备UP(取默认) → 结算继续 → 回详情页
+    --> 进局确认(详情页「超限挑战」按钮消失) → 每 5.2s 点右下技能 + 每 20s 点左下爆弹
+        → 阵亡复活(钻石20) → 装备UP(取默认) → 结算继续 → 回详情页 → 复核「挑战成功」绿标
 
 ⚠ 每站 6 个 boss(底部 6 个指示点): 详情页顶部名条显示当前 boss 名。切换键是
   左缘「上一个」/右缘「下一个」箭头(非循环, 到头消失; 游戏会记住上次浏览位置,
@@ -20,6 +20,12 @@
 ⚠ 装备战力 37729 > 上限 8000: 超限模式**削装备战力**，输入再高进场也按 8000 算 ——
   别被「战力虚高」迷惑，该复活复活。
 ⚠ 局内比闪击难打(复活阈值低) → FIGHT_TIMEOUT 放宽到 600s。
+⚠ 2026-12-20 修「最新一直失败: 打不过 BOSS, 技能/爆弹/复活一下都不点」:
+  点完确认 1.7s 就进 battle.fight, 而画面还停在详情页/进场动画(「超限挑战」按钮
+  仍 0.993 命中) → out_of_battle 立刻报「回详情页=打完」→ 整场 2s 收工、一下没点,
+  还记成完成(日志铁证: 结算 0 张 / 复活 0 / 爆弹 0 发)。现在: 进局确认(in_battle)
+  + 进局后 BATTLE_MIN(10s) 不判离场 + 打完必须见「挑战成功」绿标才算赢(没绿标
+  = 没打死, 按未完成计, 交 one_station 原地重试; 重试前复核绿标防重复出击)。
 
 用法:
     uv run python tools/cases/boss_hyper.py [--station 装甲,战机|drago,pegasus|all] [--dry]
@@ -38,10 +44,13 @@ import numpy as np  # noqa: E402
 
 from wb import battle, kit  # noqa: E402
 from wb import bot as _bot  # noqa: E402
-from wb.kit import log, nap  # noqa: E402
+from wb.kit import log, nap, now  # noqa: E402
 
 TH = 0.85
 FIGHT_TIMEOUT = 600         # 单场最长等待(超限难打，比闪击的 480 再宽)
+BATTLE_MIN = 10.0           # 真进局后至少这么久才允许判「已离开战斗」:
+                            # 进场动画/资源加载页会闪回详情页样式，早判就变「2s 打完」
+WIN_WAIT = 8.0              # 打完后等「挑战成功」绿标刷新的上限(没绿标 = 没打死 BOSS)
 SKILL_FIRST_X = 3.5         # 进局先等 3.5s 再点第一下(比闪击的 0.5s 晚 3s):
                             # 超限局开场前 3~4s 是进场动画+计分板，早点是空点
 NUKE_FIRST_X = 6.0          # 第一次爆弹同样延后(等开场动画+技能先手)
@@ -288,11 +297,35 @@ def open_detail(sc: kit.Screen, tpl: str, name: str) -> bool:
     return True
 
 
+def _wait_win_mark(sc: kit.Screen, timeout: float = WIN_WAIT) -> bool:
+    """打完后等「挑战成功」绿标(右卡斜角)出现 —— 这一场真打死 BOSS 的唯一证据。
+
+    绿标要回详情页刷一下才有，给 8s 轮询；实测未完成态 0.693 / 已击败 1.000，
+    DONE_TH=0.90 有下余 +0.207，不会把未完成认成已击败。
+    """
+    t0 = now()
+    while True:
+        if already_done(sc):
+            return True
+        if now() - t0 >= timeout:
+            return False
+        nap(1.0)
+
 def fight_one(sc: kit.Screen) -> bool:
     """打一场当前 boss: 超限挑战 → 确认 → 局内全自动 → 回详情页/超限页。
 
     出击前提(今天未击败)在 one_station 里把关, 这里只负责打。
     节拍: 初始技能 3.5s/爆弹 6s 后再点(进场动画 3~4s), 爆弹 CD 20s。
+
+    ⚠ 2026-12-20 修「打不过 BOSS: 技能/爆弹/复活一下都不点、还报完成」:
+      旧写法点完确认等 1.7s 就进 battle.fight, 而此刻画面还停在详情页/进场动画
+      (「超限挑战」按钮实测仍 0.993 命中) → out_of_battle 立刻报「回详情页=打完」
+      → 整场 2s 收工(日志: 结算 0 张 / 复活 0 / 爆弹 0 发), 一下都没点却记完成。
+      现在三重保险:
+        ① in_battle = 「超限挑战」按钮消失(=真进局) → 之前不点节拍、不判离场;
+        ② 进局后 BATTLE_MIN(10s) 内一律当还在打, 进场/加载页的闪回不算打完;
+        ③ 打完整场必须看到「挑战成功」绿标才算赢 —— 没绿标就是没打死, 按未完成计,
+           交给 one_station 原地重试(重试前再复核一次绿标, 绝不重复出击)。
     """
     chal = _find(sc, "hyper_chal")
     if chal is None:
@@ -310,11 +343,24 @@ def fight_one(sc: kit.Screen) -> bool:
         log("点超限挑战后没出确认弹窗(可能已在战斗或按钮没点到)")
         return False
     sc.click(go, "挑战(确认弹窗)")
-    nap(1.7)
+    nap(1.2)
 
-    def out_of_battle(s) -> int:
+    t_enter: list[float | None] = [None]       # 真进局的那一刻(闭包里记, 判离场要用)
+
+    def in_battle(s: kit.Screen) -> bool:
+        """真进局的标志: 详情页底部「超限挑战」按钮消失(进场动画/加载页都算)。"""
         if _find(s, "hyper_chal", 0.90) is not None:
-            return 1                    # 回详情页 = 打完(实跑 70~90s/场)
+            return False
+        if t_enter[0] is None:
+            t_enter[0] = now()
+            log("已离开详情页 → 判定进局")
+        return True
+
+    def out_of_battle(s: kit.Screen) -> int:
+        if t_enter[0] is None or now() - t_enter[0] < BATTLE_MIN:
+            return 0                    # 刚进局的 BATTLE_MIN 秒内不判离场(进场闪回)
+        if _find(s, "hyper_chal", 0.90) is not None:
+            return 2                    # 回详情页 = 打完(实跑 70~120s/场); 2 次防抖
         if on_hyper(s):
             return 3                    # 回超限页也算打完(结算后可能直接出详情)
         return 0
@@ -322,10 +368,17 @@ def fight_one(sc: kit.Screen) -> bool:
     ok, rounds, revives = battle.fight(sc, out_of_battle, timeout=FIGHT_TIMEOUT,
                                        skill_first=SKILL_FIRST_X,
                                        nuke_period=20.0, nuke_first=NUKE_FIRST_X,
-                                       label="超限本场")
+                                       in_battle=in_battle, label="超限本场")
     log(f"超限本场: {'完成' if ok else '超时'} (结算 {rounds} / 复活 {revives})")
     ok = fight_settle(sc) and ok
-    return ok
+    if not ok:
+        return False
+    if _wait_win_mark(sc):
+        log("本场确认胜利: 详情页出现「挑战成功」绿标")
+        return True
+    sc.shot("hyper_no_win_mark")
+    log("回详情页但没看到「挑战成功」绿标 → 本场按未完成计(没打死 BOSS)")
+    return False
 
 
 def fight_settle(sc: kit.Screen) -> bool:
@@ -396,6 +449,13 @@ def one_station(sc: kit.Screen, key: str) -> int:
                     fight_settle(sc)
                     if _find(sc, "hyper_chal", 0.90) is None and not on_hyper(sc):
                         break               # 回不到详情页/超限页, 无法原地重试
+                    if _wait_win_mark(sc, 3.0):
+                        # 绿标迟到(fight_one 里 8s 没轮询到) → 按胜利计。
+                        # ⚠ 这一步是「不重复出击」的闸: 绿标在就说明今天这场已经打了,
+                        #   再点一次超限挑战只会白费次数/弹「今日已挑战」。
+                        log("复核: 绿标迟到出现 → 本场按胜利计, 不重复出击")
+                        won = True
+                        break
                     if attempt == 1:
                         log(f"第 {done + 1} 场未完成 → 原地重试")
                 if not won:
