@@ -48,20 +48,20 @@ def case_already(rp):
 def case_turn_free(rp):
     ok = ft.one_turn(sc())
     got = rp.real_clicks
-    good = ok and len(got) == 2 and got[0][1] > 700 and got[1][1] > 1200
+    good = ok == "ok" and len(got) == 2 and got[0][1] > 700 and got[1][1] > 1200
     return good, f"ok={ok} 点击(中心键→领取)={got}"
 
 
 def case_turn_paid_guard(rp):
     """冷却态：必须一次都不点（点错白花 30 钻石）。"""
     ok = ft.one_turn(sc())
-    good = (ok is False) and not rp.real_clicks
-    return good, f"返回={ok}(期望 False) 点击={rp.real_clicks}(期望空 → 没白花钻石)"
+    good = (ok == "cooldown") and not rp.real_clicks
+    return good, f"返回={ok}(期望 cooldown) 点击={rp.real_clicks}(期望空 → 没白花钻石)"
 
 
 def case_turn_dry(rp):
     ok = ft.one_turn(sc(dry=True))
-    good = ok and not rp.real_clicks and not rp.shots
+    good = ok == "ok" and not rp.real_clicks and not rp.shots
     return good, f"dry 返回={ok} 点击={rp.real_clicks}(期望空) 写盘={rp.shots}(期望空)"
 
 

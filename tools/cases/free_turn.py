@@ -5,6 +5,7 @@
     首页 --(nav_treasure)--> 寻宝页 --(turn_tab 底部页签)--> 转盘页
     → 中心键「每日首次免费」→ 轮盘转 ~5s → 「恭喜获得」+ 领取 → 回转盘页
     → 中心键变为「购买 💎30」+ 右下倒计时（冷却开始，实测约 5h 一轮）
+      读到这个形态 = 今天的免费次数已经用掉了 → 记「今日已完成」(code=0)，绝不点(红线)
 
 ⚠ 安全红线: 中心键有两种形态且**背景金菱形完全相同**，只靠文字区分 ——
     「每日首次免费」= 可白嫖;  「购买 💎30」= 冷却中，点了白花 30 钻石。
@@ -159,8 +160,8 @@ def probe_center(sc: kit.Screen):
         kit.nap(0.3)
     return best["turn_daily"], best["turn_paid"]
 
-def one_turn(sc: kit.Screen, *, bag_retried: bool = False) -> bool:
-    """一轮抽奖。返回是否真的把免费次数用掉。
+def one_turn(sc: kit.Screen, *, bag_retried: bool = False) -> str:
+    """一轮抽奖。返回 'ok'(真用掉免费次数) / 'cooldown'(今日免费已用过) / 'fail'。
 
     被「背包已满」拦住时清背包 → 重进转盘页重试一轮(bag_retried 防死循环)。
     """
@@ -170,16 +171,20 @@ def one_turn(sc: kit.Screen, *, bag_retried: bool = False) -> bool:
 
     if daily is None:
         if paid is not None:
-            log(f"冷却中（中心键=购买💎30 score={paid[2]:.3f}，距下次免费见右下倒计时）→ 不点，收工")
-        else:
-            log("中心键两种形态都没命中 → 页面未就绪，不点")
-        return False
+            # 2026-12-22 (logs/turn_20261222-134440.log): 首次运行读到 paid=0.996/daily=None,
+            #   本用例当天并没有真转成过(.free_turn.done 还是 12-21) → 实为**当天免费早已
+            #   被用掉**(游戏按日重置、当日 1 次)，旧逻辑却报 code=1「完成 0 次」。
+            #   与 free_star 的「今日已领」同口径 → 交回 run() 记成功，但依然一次都不点。
+            log(f"冷却中（中心键=购买💎30 score={paid[2]:.3f}，距下次免费见右下倒计时）→ 不点")
+            return "cooldown"
+        log("中心键两种形态都没命中 → 页面未就绪，不点")
+        return "fail"
     if paid is not None and paid[2] > daily[2]:
         log(f"⚠ 两形态同时命中且付费态更高（daily={daily[2]:.3f} paid={paid[2]:.3f}）→ 保守放弃")
-        return False
+        return "fail"
     if sc.dry:
         log(f"[dry] 计划: 点中心键「每日首次免费」@({daily[0]},{daily[1]}) → 等「恭喜获得」→ 点领取")
-        return True
+        return "ok"
 
     sc.click(daily, "中心键·每日首次免费")
     res = claim_if_any(sc)
@@ -187,31 +192,31 @@ def one_turn(sc: kit.Screen, *, bag_retried: bool = False) -> bool:
         if bag_retried:
             log("清完背包仍被「背包已满」拦住 → 收工(留证)")
             sc.shot("turn_bag_full_still")
-            return False
+            return "fail"
         if not kit.clear_bag_if_full(sc):
             log("背包清理未成功 → 收工(留证)")
             sc.shot("turn_bag_clear_fail")
-            return False
+            return "fail"
         log("背包已清 → 重新进转盘页重试一轮")
         if not goto_turn_page(sc):
-            return False
+            return "fail"
         kit.nap(0.8)
         return one_turn(sc, bag_retried=True)
     if res == "fail":
         sc.shot("turn_fail_noclaim")
-        return False
+        return "fail"
 
     after = sc.look("turn_daily", "turn_paid", "turn_refresh")
     if after["turn_paid"] is not None and after["turn_daily"] is None:
         log(f"抽奖完成: 中心键已变付费态({after['turn_paid'][2]:.3f})，免费次数 -1，冷却开始 ✓")
-        return True
+        return "ok"
     if after["turn_daily"] is not None:
         log(f"⚠ 领取后中心键仍是免费态({after['turn_daily'][2]:.3f}) → 可能未成功")
         sc.shot("turn_after_claim_still_free")
-        return False
+        return "fail"
     log("领取后中心键判不出形态（动画/弹窗遮罩?），记留证")
     sc.shot("turn_after_claim_unknown")
-    return True
+    return "ok"
 
 
 def run(sc: kit.Screen, args: kit.Args) -> bool:
@@ -224,15 +229,26 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
         sc.shot("turn_fail_nav")
         return False
     done = 0
+    cooldown = False
     for _ in range(max(1, args.max or 1)):
-        if one_turn(sc):
+        r = one_turn(sc)
+        if r == "ok":
             done += 1
+        elif r == "cooldown":
+            cooldown = True
+            break
         else:
             break
         kit.nap(0.8)
     if done > 0 and not sc.dry:
         _mark_done()
     log(f"收尾: 完成 {done} 次; 状态={'转盘页' if sc.find('turn_refresh') else '非转盘页'}")
+    if done == 0 and cooldown:
+        # 2026-12-22: 冷却态 = 今天的免费次数早就被别人用掉了(人工/更早的运行)。
+        #   没得抽不等于失败 —— 按「今日已完成」收工(code=0)，同时留证备查。
+        log("今日免费转盘已用过（冷却中）→ 视为今日目标已达成，不算失败")
+        sc.shot("turn_already_used")
+        return True
     return done > 0
 
 
