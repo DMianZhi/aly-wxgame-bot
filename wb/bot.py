@@ -1032,7 +1032,9 @@ def _template_variants(name: str):
     # ⚠ 2026-12-07 加 _v7: 「微信小店/短视频带货」广告皮肤（浅灰墙背景 + 灰胶囊「🔊|关闭」）。
     #   白字字形二值化被浅背景整片点亮 → 字形路径 0 分（扫荡卡 2026-12-07 code=1 的病根）；
     #   颜色变体 ad_close_v7 在此皮肤上 0.990，负样本首页/商城/备战页 ≤0.80。
-    for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6", "_v7"):
+    # ⚠ 2026-12-23 加 _v8: 同款「试玩已结束」但**原生落地页**的大号胶囊（128x76 vs 105x66，
+    #   底色更淡），旧 7 个变体最高 0.701（见 tools/crop/crop_adtryplay_v2.py）。
+    for suffix in ("", "_v2", "_v3", "_v4", "_v5", "_v6", "_v7", "_v8"):
         p = TEMPLATE_PATH(name + suffix)
         t = cv2.imread(str(p)) if p.is_file() else None
         if t is not None:

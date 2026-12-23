@@ -283,11 +283,12 @@ def handle_ad(sc: kit.Screen, timeout: float = 60.0) -> bool:
     if back_on_page():          # 已经回到面板了就别再盲点（会点到面板右上角的 X）
         return True
     # 超时兑底：所有变体都没命中（广告又换皮）时，盲点右上角关闭位，复查是否已回到游戏
-    for _ in range(2):
+    for i in range(2):
         if back_on_page():
             log("已达业务页，不再盲点")
             return True
-        sc.click_at(*kit.ad_close_pos(sc.w), "广告超时兑底→右上关闭")
+        # 2026-12-23: 连点换落点（主点可能落在药丸圆角外，见 kit.AD_CLOSE_FIXED_ALTS）
+        sc.click_at(*kit.ad_close_pos_alt(sc.w, i), "广告超时兑底→右上关闭")
         kit.nap(0.8)
         if back_on_page():
             log("兑底关闭广告成功（已回到游戏）")

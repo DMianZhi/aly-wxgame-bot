@@ -59,10 +59,15 @@ AD_CLAIM = "_adclaim_get.png"          # 「恭喜获得」结算页（广告页
 AD_GIVEUP_F = "_diag_explore_stuck.png"  # 广告页 + 「暂未获得奖励」确认框（2026-10-15 真帧）
 GRP_RANK = "_grp_rank_page.png"       # 「无尽限时小组赛」结算排行页（2026-10-28 三连挂现场）
 AD_TRYPLAY = "_ad_tryplay_end.png"    # 2026-11-04 新皮肤「试玩已结束/前往继续体验」橙底页
+AD_NATIVE = "_ad_native_end.png"      # 2026-12-23 同款「试玩已结束」但**原生落地页**大号胶囊
 AD_BENBEN = "_fs_fs_timeout4.png"
 AD_WXSHOP = "_ad_wxshop_playing.png"
 AD_WXSHOP_DONE = "_ad_wxshop_done.png"   # 2026-12-14 同皮肤「已获得奖励」到账页（深色药丸小字）
-LOWCAP = "_act_act_no_panel.png"        # 2026-12-08 无尽闪击后的「本次挑战只能获得 N 挑战币」框  # 2026-12-07 微信小店/短视频皮肤（浅灰底白字「关闭」）    # 2026-11-05 「奔奔王国」可玩广告到账页（半透明药丸透树）
+# ⚠ 2026-12-23 换成独立夹具名: 旧名字 `_act_act_no_panel.png` 是**运行留证**，
+#   今天 08:41 act 用例被广告页卡住时把它覆盖成了广告页帧 → 本场景在 shots/ 里拿到的
+#   已不是「收益衰减框」，基线跑红（goto_home 零点击卡住）其实是夹具漂移，不是用例错。
+#   夹具一律用不会被实跑覆盖的名字（docs/developing.md「留证命名」）。
+LOWCAP = "_lowcap_cancel.png"          # 无尽闪击后「本次挑战只能获得 N 挑战币 → 取消/继续」框
 FLOAT_Y = 260                          # 顶部广告浮层下界（真实浮层在基准 y≈100~170）
 
 
@@ -228,6 +233,24 @@ def scene_close_tryplay(rp):
     return ok, f"close_ad_page={got} 事件={rp.events} {note}（新皮肤）"
 
 
+def scene_close_native(rp):
+    """①h 「试玩已结束」原生落地页（大号胶囊）→ 点「关闭」（2026-12-23 回归）。
+
+    当日病根：顶部胶囊 128x76（旧皮肤 105x66）、底色更淡，ad_close 七个变体最高 0.701、
+    ad_rewarded 最高 0.696 → 整套判据全灭；35s 盲点 (w-60,131) 又正好落在**右端圆角外**
+    （胶囊 x 690..817，y=131 那一行可用半宽只剩 ~31px → x 上限 784，盲点 785）
+    → 连点 3 次全空、广告关不掉 → 后面 23 个用例连坐。
+    现由 ad_close_v8（同帧裁、自匹配 1.000、负样本 ≤0.428）覆盖，命中中心 (754,153)。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_adc_self")
+    got = kit.close_ad_page(sc, settle=0.0)
+    lay, note = _all_in_float(rp)
+    ok = got and len(rp.events) == 1 and lay
+    if ok:
+        x, y = rp.events[0][0], rp.events[0][1]
+        ok = abs(x - 754) <= 8 and abs(y - 153) <= 8
+    return ok, f"close_ad_page={got} 事件={rp.events} {note}（期望点胶囊中心 ≈(754,153)）"
+
 def scene_close_retry(rp):
     """①d 「奔奔王国」可玩广告: 第一次点「关闭」被吞 → 2.5s 后**换点重试**。
 
@@ -332,6 +355,7 @@ if __name__ == "__main__":
         ("① 播完页 → 点「关闭」(今日皮肤)", [AD_DONE], scene_close_done),
         ("①b 播完页 → 点「关闭」(旧皮肤)", [AD_DONE2], scene_close_done2),
         ("①c 「试玩已结束」新皮肤 → 点「关闭」", [AD_TRYPLAY], scene_close_tryplay),
+        ("①h 「试玩已结束」原生落地页(大号胶囊) → 点「关闭」", [AD_NATIVE], scene_close_native),
         ("①d 奔奔王国皮肤 → 关闭点空后换点重试", [AD_BENBEN, AD_BENBEN], scene_close_retry),
         ("①e 微信小店浅底皮肤 → 点「关闭」", [AD_WXSHOP], scene_close_wxshop),
         ("①f 微信小店到账页(深色药丸) → 点「关闭」", [AD_WXSHOP_DONE], scene_close_wxshop_done),

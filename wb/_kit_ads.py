@@ -44,6 +44,13 @@ AD_HARD_OVER = 60.0
 AD_NOAD_CEILING = 40.0
 AD_LAYER_FRESH = 10.0
 AD_CLOSE_FIXED = (60, 131)   # 距**右边缘** 60px、距**顶部** 131px（见 ad_close_pos）
+# ⚠ 2026-12-23 盲点**不再只点一个位**: 各皮肤的药丸尺寸/圆角半径不同，同一个「距右边缘
+#   60px、距顶 131px」在窄药丸上会落到**右端圆角外**。今天实测（原生落地页，帧 845x1521）:
+#     胶囊 bbox x 690..817 / y 115..190，圆心 (753,152)、半径约 37.5px
+#     → y=131 那一行的可用半宽只剩 sqrt(37.5²-21²) ≈ 31px → x 上限 784；
+#     盲点 w-60=785 **正好差 1px 出界**，连点 3 次全空、广告关不掉，23 个用例连坐。
+#   现在按「距右边缘」由外到内给 3 个候选，第 2/3 次盲点依次换点（与模板是否命中无关）。
+AD_CLOSE_FIXED_ALTS = ((60, 131), (78, 140), (92, 152))
 AD_BLIND_TRIES = 3           # 固定位盲点最多几次（点击可能被游戏/浮层丢掉）
 AD_BLIND_GAP = 3.0           # 两次盲点之间的最小间隔(秒)
 # 「关闭」点了没反应 → 换点重试（2026-11-05 奔奔王国可玩广告皮肤）。
@@ -69,6 +76,16 @@ def ad_close_pos(w: int) -> tuple[int, int]:
     老代码写死 w-55/125 也是同理，收进函数免得各用例各写一套。
     """
     return max(1, w - AD_CLOSE_FIXED[0]), AD_CLOSE_FIXED[1]
+
+
+def ad_close_pos_alt(w: int, idx: int = 0) -> tuple[int, int]:
+    """盲点第 idx 个候选落点（0 = 主点，与 ad_close_pos() 相同）。
+
+    见 AD_CLOSE_FIXED_ALTS 注释: 药丸圆角会把「贴着右上角」的点让到按钮外，
+    连续盲点必须换点（旧版 3 次都点同一个坐标，等于只试了一次）。
+    """
+    dx, dy = AD_CLOSE_FIXED_ALTS[min(max(idx, 0), len(AD_CLOSE_FIXED_ALTS) - 1)]
+    return max(1, w - dx), dy
 
 
 # 「已获得奖励」的**高置信**阈值（想要「确认播完」才动手的调用方用它）。
@@ -294,10 +311,13 @@ class AdWatch:
                 and now() - self.last_action >= AD_BLIND_GAP
                 and (r is None or (self.rewarded_blind_left > 0
                                     and el >= AD_FALLBACK_AT + AD_END_HOLD))):
+            # 连续盲点换落点（2026-12-23）: 同一坐标点 3 次 = 只试了 1 个位置；
+            #   今天就是主点落在药丸右端圆角外 1px、3 次全空 → 换点才有第二/三次机会。
+            blind_idx = AD_BLIND_TRIES - self.blind_left
             log(f"  广告层模板全失配且已过 {AD_FALLBACK_AT:.0f}s → 固定位盲点「关闭」"
-                f"(剩 {self.blind_left} 次) @{ad_close_pos(sc.w)}"
+                f"(剩 {self.blind_left} 次) @{ad_close_pos_alt(sc.w, blind_idx)}"
                 + ("（结束卡「已获得奖励」仍挂着 → 不等它自己消失）" if r is not None else ""))
-            sc.click_at(*ad_close_pos(sc.w), "广告关闭(固定位兜底)")
+            sc.click_at(*ad_close_pos_alt(sc.w, blind_idx), "广告关闭(固定位兜底)")
             self.blind_left -= 1
             if r is not None:
                 self.rewarded_blind_left -= 1

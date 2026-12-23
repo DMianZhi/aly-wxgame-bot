@@ -14,7 +14,8 @@ sweep_stage）的广告判层抽成 AdWatch。抽的时候最怕的不是「抽�
          真跑会白等 8s（_ad_zhongan_endcard.png 实测 0.885）
     ③ 播放中（已获得奖励 0.80 / 关闭 0.98）且未满 35s → 零点击
     ④ 只有「关闭」、满 35s → 点关闭（这皮肤不显示「已获得奖励」）
-    ⑤ 一个标志都认不出 → 35s 前零点击、到点盲点 (w-60,131)、最多 3 次、间隔 ≥3s
+    ⑤ 一个标志都认不出 → 35s 前零点击、到点盲点、最多 3 次、间隔 ≥3s，且**三次换落点**
+       （2026-12-23: 药丸圆角会把「贴右上角」的主点让到按钮外，同点 3 次 = 只试了 1 个位置）
     ⑥ 「暂未获得奖励」确认框 → 点「放弃」，且优先级高于「关闭」
     ⑦ 跳过卡弹窗 → 点「不使用」（保道具）
     ⑧ 领取优先: claim_first=True 时「领取」先点；False（free_treasure）时先关广告
@@ -46,7 +47,8 @@ PLAYING = (700, 130, 0.80)      # 播放中被「N秒后可获得奖励」蹭到
 CLAIM = (425, 1278, 0.98)       # 「恭喜获得」领取
 GIVEUP = (299, 871, 0.97)       # 「暂未获得奖励」确认框的「放弃」
 SKIP = (300, 900, 0.96)         # 跳过卡弹窗「不使用」
-BLIND = (768, 131)              # w=828 时的固定位盲点落点（ad_close_pos(828)）
+# w=828 时的盲点落点序列（2026-12-23 起连续盲点**换点**，见 kit.AD_CLOSE_FIXED_ALTS）
+BLIND_SEQ = [(828 - 60, 131), (828 - 78, 140), (828 - 92, 152)]
 
 
 class StubScreen:
@@ -129,7 +131,7 @@ def case_close_only_35s():
 
 
 def case_blind_three_tries():
-    """⑤ 全失配 → 35s 起盲点固定位，最多 3 次、间隔 ≥3s。"""
+    """⑤ 全失配 → 35s 起盲点，最多 3 次、间隔 ≥3s，三次落点必须不同。"""
     with st.fake_clock() as clk:
         sc, w = StubScreen(), kit.AdWatch()
         empty = _st()
@@ -147,8 +149,9 @@ def case_blind_three_tries():
         a6 = w.step(sc, empty)                          # 用尽 → 不再点
         ok = (a0 == "idle" and a1 == "idle" and a2 == "blind" and a3 == "idle"
               and a4 == "blind" and a5 == "blind" and a6 == "idle"
-              and sc.clicks == [BLIND] * kit.AD_BLIND_TRIES and w.blind_exhausted)
-        return ok, f"{a0}/{a1}/{a2}/{a3}/{a4}/{a5}/{a6} 点击={sc.clicks}(期望 {BLIND}×3)"
+              and sc.clicks == BLIND_SEQ and len(set(sc.clicks)) == 3
+              and w.blind_exhausted)
+        return ok, f"{a0}/{a1}/{a2}/{a3}/{a4}/{a5}/{a6} 点击={sc.clicks}(期望 {BLIND_SEQ})"
 
 
 def case_giveup_first():
@@ -199,8 +202,8 @@ def case_rewarded_hold_then_blind():
         clk.sleep(kit.AD_BLIND_GAP)
         a4 = w.step(sc, _st(rewarded=PLAYING))              # 徽标仍在 → 不再点
         ok = (a1 == "idle" and a2 == "idle" and a3 == "blind" and a4 == "idle"
-              and sc.clicks == [BLIND])
-        return ok, f"{a1}/{a2}/{a3}/{a4} 点击={sc.clicks}(期望 {BLIND}×1)"
+              and sc.clicks == [BLIND_SEQ[0]])
+        return ok, f"{a1}/{a2}/{a3}/{a4} 点击={sc.clicks}(期望 {BLIND_SEQ[0]}×1)"
 
 
 def case_no_blind_when_claim():
