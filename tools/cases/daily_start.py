@@ -65,6 +65,12 @@ NOTICE_OK = "lg_notice_ok"        # 更新公告「我知道了」蓝键(关闭�
 # 判据/点击实现集中在 kit.dismiss_update_notice（goto_home 也用它兜底整批用例）
 
 START_POS = (445, 1182)           # 845x1521 下启动按钮文字中心（实测）
+# ⚠ 2026-12-23 08:07 首次实跑失败真因: 点「立即启航」→ 先弹(热更)公告 → 点「我知道了」关掉后
+#   游戏**退回启动页**, 而 clear_start_popups 只认 首页/公告/累计登录/首充 四类 → 认不出,
+#   20s 后留证收手 code=1。留证 _start_start_unknown_popup.png 上 lg_splash_title=1.000 /
+#   lg_start=1.000（同一帧 stage_btn=0.350、公告双模板 0.327/0.460 → 确实是启动页, 不是公告没关）。
+#   → 清弹窗循环必须能「再点一次启航」, 且限次防止死循环。
+RESTART_TRIES = 3                 # 启动页最多再点几次启航（正常 1 次，留余量给热更重开）
 COLLAPSE_ICON = (54, 37)          # 微信小游戏窗口左上角「收起侧栏」图标（固定像素）
 WX_X_FROM_TITLE = (-245, -7)      # 福利弹窗标题中心 → 左上角 X 中心（2026-12-13 实测 419,520 → 174,513）
 WX_POPUP_TH = 0.80
@@ -396,6 +402,7 @@ def clear_start_popups(sc: kit.Screen) -> bool:
     closed_newbie = 0
     closed_login = 0
     closed_notice = 0
+    restarts = 0
 
     while kit.now() < end:
         # 认不出的弹窗把首页挡住：20s 没有任何可识别动作就留证收手（别干等到 60s）
@@ -412,7 +419,7 @@ def clear_start_popups(sc: kit.Screen) -> bool:
             continue
 
         st = sc.look(LOGIN_TITLE, LOGIN_CLAIM, LOGIN_DONE, LOGIN_X, NEWBIE_X, "stage_btn",
-                     NOTICE_TITLE, NOTICE_OK)
+                     NOTICE_TITLE, NOTICE_OK, SPLASH, START)
 
         # 2) 累计登录（每日首次登录奖励）：先领，领完用右上 X 关
         if st.get(LOGIN_TITLE) is not None:
@@ -453,6 +460,25 @@ def clear_start_popups(sc: kit.Screen) -> bool:
                 kit.nap(0.6)
             continue
 
+        # 3.8) 又见启动页 → 再点一次「点击立即启航」（2026-12-23 首次实跑真因，见 RESTART_TRIES）
+        #      放在公告之后: 公告页也可能带启动页背景, 先关公告再判启动页才不会点空。
+        if st.get(SPLASH) is not None or st.get(START) is not None:
+            home_since = None
+            if restarts >= RESTART_TRIES:
+                sc.shot("start_splash_loop")
+                log(f"启动页反复出现 {restarts} 次仍未进首页 → 留证收手")
+                break
+            hit = st.get(START)
+            pos = ((hit[0], hit[1], hit[2]) if hit is not None
+                   else (START_POS[0], START_POS[1], 0.0))
+            sc.click_at(pos[0], pos[1],
+                        "启动页按钮（关公告后重进）" if hit is not None
+                        else "启动页按钮(固定位兜底·关公告后重进)")
+            restarts += 1
+            last_act = kit.now()
+            kit.nap(CLICK_GRACE)      # 给读条时间, 读完可能又弹公告/登录
+            continue
+
         # 4) 首页常驻活动弹窗（半透明遮罩会把 stage_btn 压下去，必须先清）
         if kit.dismiss_group_popup(sc):
             home_since = None
@@ -473,14 +499,15 @@ def clear_start_popups(sc: kit.Screen) -> bool:
                 home_since = kit.now()
             elif kit.now() - home_since >= HOME_HOLD:
                 log(f"首页稳定 · 首充弹窗关 {closed_newbie} 次 / 累计登录关 {closed_login} 次 "
-                    f"/ 更新公告关 {closed_notice} 次 / 恭喜领取 {claimed} 次")
+                    f"/ 更新公告关 {closed_notice} 次 / 重进游戏 {restarts} 次 "
+                    f"/ 恭喜领取 {claimed} 次")
                 return True
         else:
             home_since = None
         kit.nap(0.7)
 
     log(f"清弹窗循环超时（{POPUP_WAIT:.0f}s）· 首充 {closed_newbie} / 登录页 {closed_login} "
-        f"/ 公告 {closed_notice} / 领取 {claimed}")
+        f"/ 公告 {closed_notice} / 重进 {restarts} / 领取 {claimed}")
     return kit.is_home(sc)
 
 

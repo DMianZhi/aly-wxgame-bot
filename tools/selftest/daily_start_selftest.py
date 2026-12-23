@@ -11,6 +11,7 @@
 
 覆盖:
     ① 全链路回放: 启动页 → 首充弹窗 → 累计登录领取 → 恭喜领取 → 关累计登录 → 首页
+    ⑬ 关公告后退回启动页 → 必须再点一次启航(2026-12-23 实跑真因)
     ② 当天已领过（首页直接开跑）: 零点击、直接成功（可重复运行）
     ③ dry 零点击零写盘
     ④ 启动页单击: 只点一次「点击立即启动」（读条期间不补点）
@@ -39,6 +40,7 @@ CLAIM = "_start_claim.png"
 LOGIN_DONE = "_start_login_done.png"
 HOME = "_start_home.png"
 NOTICE = "_start_notice.png"           # 更新公告整屏弹窗(2026-12-20 实跑留证真帧)
+SPLASH2 = "_start_splash_v2.png"       # 关掉公告后**退回启动页**(2026-12-23 08:07 实跑留证真帧)
 WX_POPUP = "_start_welfare_popup.png"  # 福利弹窗+面板都在(1145x1521, 2026-12-20 14:38 留证帧)
 WX_PANEL = "_start_welfare_panel.png"  # 弹窗已关、只剩面板(1145x1521, 点掉 X 后真帧)
 INNER = "_start_inner_stage.png"       # 游戏停在内页: 闯关模式页(2026-12-20 02:33 留证)
@@ -139,6 +141,23 @@ def case_notice(rp):
     good = ok and st.check_clicks("公告→首页", got, [C_NOTICE_OK], tol=8)
     return good, f"run={ok} 点击={got}(期望只点「我知道了」{C_NOTICE_OK}) 帧={rp.click_frames}"
 
+def case_notice_then_splash(rp):
+    """⑬ 关掉公告后游戏退回启动页 → 必须再点一次「点击立即启航」。
+
+    回归 2026-12-23 08:07 首次实跑失败(当天第一个用例就 code=1):
+      点启航 → 弹(热更)公告 → 点「我知道了」→ **画面又回到启动页**, 而 clear_start_popups
+      只认 首页/公告/累计登录/首充 四类 → 认不出 → 20s 后留证收手, 整批 30 例连坐。
+      留证帧 _start_splash_v2.png 上 lg_splash_title=1.000 / lg_start=1.000
+      (同一帧 stage_btn=0.350、公告双模板 0.327/0.460 → 确实是启动页, 不是公告没关)。
+    """
+    _pin_window()
+    sc = kit.Screen(FakeRect(0, 0, W, H), th=ds.TH, dry=False, prefix="start_")
+    ok = ds.run(sc, kit.Args())
+    got = rp.real_clicks
+    good = ok and st.check_clicks("公告→启动页→首页", got, [C_NOTICE_OK, C_START], tol=8)
+    return good, f"run={ok} 点击={got}(期望 公告{C_NOTICE_OK} → 启航{C_START}) 帧={rp.click_frames}"
+
+
 def case_inner_page(rp):
     """⑧ 游戏没退出、停在内页(闯关模式页) → 主动回首页, 不许空等启动页。
 
@@ -227,9 +246,10 @@ SCENES = [
     ("⑪福利弹窗+面板 → 点 X → 收起側栏", [WX_POPUP, WX_PANEL, HOME], case_welfare_close),
     ("⑫X 点不掉 → 降级收面板",
      [WX_POPUP, WX_POPUP, WX_POPUP, WX_PANEL, HOME], case_welfare_x_fallback),
+    ("⑬关公告后退回启动页 → 再点启航", [NOTICE, SPLASH2, HOME], case_notice_then_splash),
 ]
 
-NEED = [SPLASH, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE, INNER, BATTLE,
+NEED = [SPLASH, SPLASH2, NEWBIE, LOGIN, CLAIM, LOGIN_DONE, HOME, NOTICE, INNER, BATTLE,
         WX_POPUP, WX_PANEL]
 
 if __name__ == "__main__":
