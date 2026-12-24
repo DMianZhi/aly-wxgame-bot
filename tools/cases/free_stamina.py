@@ -26,6 +26,9 @@
       仍没有就按**颜色**判真身(free_state): 灰按钮在场才算次数用尽, 蓝按钮在场就按坐标点,
       两者都不像 → 留证 + 判失败。
       (旧代码「查不到按钮 = 次数用尽 = 正常结束」, 08:57 那轮免费 4 次一次没领却 code=0)
+      ⭐ 同一天实跑第 4 轮又踩到近亲: 广告播完后广告层消失、弹窗被游戏收掉
+      → 旧代码直接判「次数用尽」收尾。现在这种「疑似用完」一律 `verify_exhausted`:
+      重开弹窗按颜色看「免费」——灰=真用完 / 蓝=这轮没换成体力(判失败) / 读不出=判失败。
 
 用法:
     uv run python tools/cases/free_stamina.py [--max=4] [--dry]
@@ -233,6 +236,39 @@ def close_popup(sc: kit.Screen) -> None:
     kit.close_stamina_popup(sc)
 
 
+def verify_exhausted(sc: kit.Screen, idx: int = 0) -> str:
+    """「疑似次数用尽」时**回去找证据**: 返回 'exhausted' | 'available' | 'unknown'。
+
+    ⚠ 2026-12-24 用户反馈的真正病根就是「凭假象下结论」: 广告层消失、弹窗被游戏收掉,
+      都不等于额度用完。这里重开一次弹窗, 按**颜色**看「免费」键的真身:
+        灰键     → 'exhausted'(额度确实用完, 正常收尾)
+        蓝键     → 'available'(额度还在 = 上一轮广告没换成体力 → 上层判失败)
+        打不开/读不出 → 'unknown'(也不知道, 上层判失败并留证)
+    """
+    if not goto_popup(sc, idx):
+        return "unknown"
+    if wait_free(sc, idx) is not None:
+        close_popup(sc)
+        return "available"
+    kind, _pos = free_state(sc)
+    close_popup(sc)
+    return {"grey": "exhausted", "on": "available"}.get(kind, "unknown")
+
+
+def _exhausted_or_fail(sc: kit.Screen, idx: int, tag: str) -> str:
+    """收口: 用 verify_exhausted 的证据决定 'exhausted' 还是 'fail'(留证)。"""
+    v = verify_exhausted(sc, idx)
+    if v == "exhausted":
+        log("✓ 重开弹窗后「免费」已变灰 → 次数确实用完，正常收尾")
+        return "exhausted"
+    if v == "available":
+        log("✗ 「免费」键还是蓝的 → 本轮广告没换成体力，判失败（绝不报成功）")
+    else:
+        log("✗ 重开弹窗也读不出「免费」键(unknown) → 判失败，留证")
+    sc.shot(tag)
+    return "fail"
+
+
 def one_round(sc: kit.Screen, idx: int) -> str:
     """跑一轮。返回 'ok' | 'exhausted'(次数已用完) | 'fail'(异常)。
 
@@ -283,29 +319,32 @@ def one_round(sc: kit.Screen, idx: int) -> str:
         return "ok"
     # 次数用尽: 入口已不存在 或 弹窗被游戏自己收掉(play_ad 的 'gone' 也归到 no_entry)
     if res == "no_entry":
-        # ⭐ 2026-12-14: 两种形态日志要分开（判据不变，免得把「广告没播完」误报成成功）:
-        #   A) 广告层关掉后游戏直接回首页 —— 这一轮其实走完了（真跑实测体力 +50），
-        #      只是弹窗没回来 → 仍按次数用尽收尾，但日志别说成「没有入口」。
-        #   B) 弹窗还在、只是没有「免费」按钮 → 才是真的额度用完。
-        if kit.is_home(sc):
-            log("广告已关闭、游戏已回首页 → 本轮广告走完（奖励已到账），按次数用尽收尾")
-        else:
-            log("没有「免费」入口（次数用尽）→ 收尾")
-        close_popup(sc)
-        return "exhausted"
+        # ⭐ 2026-12-24: **不再凭「广告层没了/弹窗被收掉」就判次数用尽** ——
+        #   今天 08:57 就是这么报的 code=0，实际一次没领（用户反馈的原话）。
+        #   现在重开弹窗按颜色看「免费」键: 灰=真用完 / 蓝=额度还在(判失败) / 读不出=判失败。
+        log("广告层已消失、业务页没回来 → 重开弹窗看「免费」键真身，不凭假象判次数用尽")
+        return _exhausted_or_fail(sc, idx, f"fs_no_reward{idx}")
     # ⚠ 2026-12-06: 广告层刚消失时弹窗可能仍在淡入, 单帧读不到 → 等一拍再判,
     #   否则会把「弹窗马上要出来」误判成「被游戏收掉」, 弹窗留在首页连坐后续用例
     kit.nap(1.0)
     if not popup_open(sc) and kit.is_home(sc):
-        log("弹窗已被游戏收掉（次数用尽）→ 收尾")
-        close_popup(sc)
-        return "exhausted"
+        log("弹窗已被游戏收掉 → 重开弹窗确认「免费」是否真变灰（不凭假象收尾）")
+        return _exhausted_or_fail(sc, idx, f"fs_gone{idx}")
     # 次数用尽(另一种形态, 2026-10-14 实测): 弹窗还在, 但「免费」已变灰
     #   —— 灰按钮只匹配 0.73(<0.86) → find 不到; 不判这里会掉进下面的 fail 分支报成用例坏了
     if popup_open(sc) and sc.find("stamina_free") is None:
-        log("弹窗在但「免费」按钮已灰（次数用尽）→ 收尾")
+        kind, pos = free_state(sc)
+        if kind == "grey":
+            log(f"弹窗在、「免费」已灰({pos}) → 次数用尽，收尾")
+            close_popup(sc)
+            return "exhausted"
+        if kind == "on":
+            log(f"弹窗在、「免费」还是蓝的({pos}) 但模板失配 → 判失败，留证")
+        else:
+            log("弹窗在、但「免费」既没出现也没变灰 → 判失败，留证")
+        sc.shot(f"fs_unknown_btn{idx}")
         close_popup(sc)
-        return "exhausted"
+        return "fail"
     log(f"广告流程异常({res}) → 收尾")
     kit.close_ad_page(sc)                    # 兜底: 广告页/结算页先清掉, 否则 goto_home 会停手
     close_popup(sc)

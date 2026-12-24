@@ -72,6 +72,7 @@ GATE_NEG = "_qa_gate_43966.png"     # 真帧(816x1507, 2026-11-02 事故): 消�
 #   当时闸门只告警 → 照样点了黄键 → 经验被一次性烧光(用户报的 bug)。
 #   ⚠ 独立命名(拷自当时留证 _quickadv_cost_mismatch_1.png): 留证名会被下次实跑重写。
 GATE_POS = "_upd24_qa_detail.png"    # 真帧(845x1521, 2026-12-24 新版): 消耗金币**确实是 4538**
+GATE_TINT = "_quickadv_cost_mismatch_1.png"   # 真帧(实跑留证): 面板淡出中发白, 但确实是 4538
 #   ⚠ 2026-12-24 版本把「绿基材+2绿」从 5538 降到 4538 → 旧的正样本帧(_qa_cost_5538_real.png)
 #     现在应当被判**拦住**(实测 IoU 0.525 < 0.70), 正好可以当「旧价必须拦」的反例。
 #   ⚠ 为什么非要一张真正样本: 旧自检的正样本是 _patch_5538「把字模贴回画面」(自证 ≈1.0),
@@ -590,6 +591,23 @@ def case_cost_gate_real(rp):
     return good, (f"真帧 4538 判={got}(期望 True) IoU={iou:.3f}"
                   f"(期望 ≥{qa.COST_IOU + 0.2:.2f}, 门限 {qa.COST_IOU})")
 
+def case_cost_gate_tinted(rp):
+    """⑦e 成本闸门对「面板淡出中的发白帧」仍要放行(2026-12-24 实跑留证)。
+
+    装甲页点完「确定」后那一帧整屏发白、4538 变成**淡蓝**(数量面板正在淡出):
+    _white_mask 只剩 37 px → IoU 0.102 → 明明是 4538 也被拦(留证
+    shots/_quickadv_cost_mismatch_1.png)。修法是加一条亮度归一化掩码 `_tint_mask`
+    (该帧 0.910; 事故帧 43966 0.348 / 旧价 5538 0.541 仍在门限下)。
+    断言: 这一帧必须放行, 且余量 ≥ COST_IOU + 0.2。
+    """
+    img = rp.imgs[0]
+    got = qa.cost_ok(_Still(img))
+    iou = qa._cost_iou(_Still(img), qa._tpl("qa_cost4538"))
+    good = bool(got) and iou is not None and iou >= qa.COST_IOU + 0.2
+    return good, (f"发白帧 4538 判={got}(期望 True) IoU={iou:.3f}"
+                  f"(期望 ≥{qa.COST_IOU + 0.2:.2f}, 门限 {qa.COST_IOU})")
+
+
 class _MiniSc:
     """只实现 exp_low/dismiss_exp_low 用到的接口；每次点击换下一帧，零真实 IO。
 
@@ -785,6 +803,7 @@ def main() -> int:
         ("未选料弹窗 → 取消进阶关掉、本行放弃(2026-12-13)", [NOPICK], case_no_pick),
         ("成本闸门(金币≠4538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
         ("成本闸门真帧正样本(真 4538 必须放行, 2026-12-24 改价后重校)", [GATE_POS], case_cost_gate_real),
+        ("成本闸门对发白帧仍放行(2026-12-24 实跑误拦回归)", [GATE_TINT], case_cost_gate_tinted),
     ]
     if not ok_fix:
         print("[SKIP] 缺真帧组 → 只跑不依赖整轮帧组的场景")

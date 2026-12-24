@@ -114,6 +114,9 @@ COST_IOU = 0.70           # 闸门门限。实测: 新真帧 4538(2026-12-24 重
 # (字模取自 814 宽旧帧, 缩放后仍有差异); 不符价的帧远低于此。
 DETAIL_OPEN_TRIES = 3     # 点行主图进详情页的重试上限(见 _open_detail)
 DETAIL_OPEN_POLL = 8      # 每次点击后的轮询次数(0.5s 一拍 = 4s)
+POST_WAIT = 12.0           # 点完二次确认后等「恭喜获得」/结果页的上限
+#   ⚠ 2026-12-24 实跑: 战机页点完确认后**结果页约 6s 才出**, 旧逻辑只瞬查 4 次(≈1s)
+#     → 判「进阶后没等到恭喜获得」白丢一行, 3 秒后结果页才出现、领取键好好的。
 COST_TRIES = 3            # 闸门读数次数: 转场/弹层没散干净时单帧会读塌(实测 0.035) →
 #   等一拍重读, 只为减少「误拦」; 读多少次都低于门限才算「不是 5538」。
 COST_RECT = (428, 800, 82, 32)    # 详情页「消耗资源」金币数字(基准坐标, 2026-12-24 新版重测)
@@ -890,6 +893,32 @@ def _white_mask(img):
     return ((r > 170) & (g > 170) & (b > 170) & (np.abs(r - b) < 60)).astype(np.uint8)
 
 
+def _tint_mask(img, ratio: float = 0.72, floor: int = 110):
+    """亮度归一化掩码 —— 专治「面板淡出中的发白/偏蓝帧」。
+
+    ⚠ 2026-12-24 实跑: 装甲页点完「确定」后那帧的 4538 是**淡蓝**、整屏发白
+      (数量面板正在淡出), _white_mask 只剩 37 个像素 → IoU 0.102 →
+      明明就是 4538 也被闸门拦掉(留证 shots/_quickadv_cost_mismatch_1.png)。
+      按本区最亮值取阈值即可: 该帧 0.910 / 事故帧 43966 0.348 / 旧价 5538 0.541,
+      门限 0.70 照样分得开(两边取 max, 清晰帧仍走 _white_mask 的 1.000)。
+    """
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(float)
+    return (g >= max(float(floor), g.max() * ratio)).astype(np.uint8)
+
+
+def _wait_claim(sc: kit.Screen, timeout: float = POST_WAIT) -> bool:
+    """等「恭喜获得」结果层/结果页出现(点完二次确认之后)。"""
+    end = kit.now() + timeout
+    while True:
+        if _find(sc, "claim_btn", TH_CLAIM) is not None:
+            return True
+        if page(sc) == RESULT:
+            return True
+        if sc.dry or kit.now() >= end:
+            return False
+        kit.nap(0.5)
+
+
 def _cost_iou(sc: kit.Screen, t) -> float | None:
     """单帧读一次「消耗资源」金币白字与 4538 字模的 IoU; 截不到帧返回 None。"""
     img = sc.grab()
@@ -917,8 +946,9 @@ def _cost_iou(sc: kit.Screen, t) -> float | None:
             continue
         rr = cv2.resize(t, (r.shape[1], r.shape[0]), interpolation=cv2.INTER_NEAREST) \
             if t.shape[:2] != r.shape[:2] else t
-        a, b = _white_mask(r), _white_mask(rr)
-        ious.append(float((a & b).sum()) / max(1, int((a | b).sum())))
+        for maskf in (_white_mask, _tint_mask):     # 清晰帧走白字掩码; 发白帧走归一化掩码
+            a, b = maskf(r), maskf(rr)
+            ious.append(float((a & b).sum()) / max(1, int((a | b).sum())))
     return max(ious) if ious else 0.0
 
 
@@ -1461,8 +1491,12 @@ def refine_row(sc: kit.Screen) -> int:
                 if r is not None:
                     return r
         # ⚠ 若 5 轮后弹窗仍在 → 下面的 _tap(claim_btn) 会失败并留证(fail_claim)，不硬闯
+        if not _wait_claim(sc):
+            log(f"✗ 进阶后 {POST_WAIT:.0f}s 内没等到「恭喜获得」/结果页 → 留证")
+            sc.shot(f"fail_claim_{rnd}")
+            return -1
         if not _tap(sc, "claim_btn", "领取(恭喜获得)", th=TH_CLAIM, tries=4):
-            log("✗ 进阶后没等到「恭喜获得」弹层 → 留证")
+            log("✗ 结果层在、但「领取」键点不到 → 留证")
             sc.shot(f"fail_claim_{rnd}")
             return -1
         done += 1

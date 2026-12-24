@@ -26,6 +26,8 @@
     ④ 真弹窗：仍判「在场」（没把阈值抬坏）＋灰键不算「免费」
     ⑤ 次数耗尽全链路：真弹窗 → 「没有免费按钮」→ 点真 X 收尾（恰好 1 次）
     ⑥ 广告层消失即早退：不再空等到 timeout（曾经白等 ~67s，用户反馈）
+    ⑧ 「疑似次数用尽」必须回去找证据（灰键=exhausted / 蓝键=available / 读不出=unknown）
+       —— 2026-12-24 实跑第 4 轮「广告播完、弹窗被游戏收掉 → 直接报次数用尽」的补丁
 
 用法:
     uv run python tools/selftest/free_stamina_selftest.py
@@ -46,6 +48,7 @@ POPUP = "_fs_popup_exhausted.png"        # 真帧：弹窗 + 免费额度 0（�
 POPUP_CLOSE_XY = (716, 416)              # 真弹窗里 stamina_close 的位置（实测 0.998）
 AD_STUCK = "_fs_ad_stuck.png"            # 真帧：广告页卡住（无识别得到的关闭键）
 AD_CLOSE_TS = "_ts_fs_ad_close.png"      # 合成：广告页 + ad_close/ad_rewarded（先有层→点掉→无层）
+NEWPOP = "_upd24_fs_popup.png"           # 真帧(845x1521, 2026-12-24)：弹窗里「免费」还是蓝的
 
 
 def scene_fp(rp):
@@ -131,6 +134,24 @@ def scene_ad_gone(rp):
     return res == "gone", f"ad_flow={res}（期望 gone；若 timeout 说明又空等了）"
 
 
+def scene_verify_exhausted(rp):
+    """⑧ 「疑似用完」必须回去找证据（2026-12-24 第 4 轮实跑现场）。
+
+    三帧各判一次: 灰键弹窗 → exhausted / 蓝键弹窗 → available / 首页(打不开弹窗) → unknown。
+    ⚠ 这一条锁的是「广告播完、弹窗被游戏收掉 → 直接报次数用尽」那个假成功。
+    """
+    sc = kit.open_screen(th=0.86, prefix="_fs_self")
+    rp.idx = 0
+    got_grey = fs.verify_exhausted(sc, 9)
+    rp.idx = 1
+    got_on = fs.verify_exhausted(sc, 9)
+    rp.idx = 2
+    got_none = fs.verify_exhausted(sc, 9)
+    ok = (got_grey, got_on, got_none) == ("exhausted", "available", "unknown")
+    return ok, (f"灰键={got_grey}(期望 exhausted) 蓝键={got_on}(期望 available) "
+                f"首页={got_none}(期望 unknown)")
+
+
 def _ensure_synth() -> None:
     """合成夹具缺失时自动重建（真帧丢了没救，但**合成**帧不该因丢文件而 SKIP）。
 
@@ -177,4 +198,5 @@ if __name__ == "__main__":
         ("⑤ 次数耗尽链路: 点真 X 收尾一次", [POPUP, HOME], scene_exhausted_round),
         ("⑥ 广告层消失即早退(不再空等到超时)", [AD_CLOSE_TS, AD_STUCK], scene_ad_gone),
         ("⑦ 首次点击被吞 → 补点一次开出弹窗", [HOME, HOME, POPUP], scene_entry_retry),
+        ("⑧ 疑似用完必须找证据(灰/蓝/读不出)", [POPUP, NEWPOP, HOME], scene_verify_exhausted),
     ]))
