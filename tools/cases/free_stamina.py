@@ -22,6 +22,10 @@
     ⚠ 次数用尽特征: 弹窗开着但没有「免费」按钮 → 收尾关弹窗；或广告后弹窗直接被游戏收掉
       （免费额度 0 时实测如此）→ 立即收尾，不去点首页
     ⚠ 灰色「免费」按钮只匹配 0.73（<0.86）→ 天然满足「没有免费按钮」判据
+      ⭐ 2026-12-24 起: 这条**必须配合正向证据**——先轮询等按钮渲染(FREE_WAIT),
+      仍没有就按**颜色**判真身(free_state): 灰按钮在场才算次数用尽, 蓝按钮在场就按坐标点,
+      两者都不像 → 留证 + 判失败。
+      (旧代码「查不到按钮 = 次数用尽 = 正常结束」, 08:57 那轮免费 4 次一次没领却 code=0)
 
 用法:
     uv run python tools/cases/free_stamina.py [--max=4] [--dry]
@@ -33,7 +37,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from wb import kit  # noqa: E402
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402  (颜色判据用)
+
+from wb import bot as _bot, kit  # noqa: E402
 from wb.kit import log  # noqa: E402
 
 MAX_ROUNDS = 4            # 每日免费次数上限
@@ -50,6 +57,26 @@ POPUP_TH = 0.95
 # 辅助判据 sweep_close(弹窗右上角同款 X, (750,415)): 弹窗两版实测 0.970/0.994, 首页 <0.90。
 POPUP_TH_LOOSE = 0.88
 POPUP_AUX_TH = 0.90
+# ⭐ 2026-12-24 用户反馈:「今天的免费体力没有领取成功，却没有报错」。
+#   真凶(logs/fs_20261224-085707.log): 08:57:09 判「弹窗已开」后**同一帧**查「免费」没查到
+#   → 直接当「次数用尽」收尾, code=0 —— 而当天 4 次免费一次都没领。
+#   两个洞: ① 弹窗淡入/转场时按钮还没渲染, 单帧就下结论; ② 「找不到按钮」被当成
+#   「次数用尽」这种**正常结束**, 于是静默成功。
+#   修法: 先轮询等按钮(FRESH 帧) → 仍没有就要求**正向证据**(灰按钮在场)才算次数用尽,
+#   否则留证 + 判失败(宁可报错也不许假成功)。
+FREE_WAIT = 5.0          # 等「免费」渲染出来的上限(弹窗实测 1~2s 到位; 淡入期给足余量)
+# 模板失配时的**颜色判真身**(标定帧 shots/_upd24_fs_popup.png, 845x1521):
+#   蓝「免费」可用:  bbox(497,918,236,69) 蓝占比 0.99 / 饱和均值 200
+#   偶真帧被抹掉:    同一块只剩卡片底(蓝 BGR≈(77,38,4)) → 蓝占比 0.10 / 灰占比 0.00
+#   合成「灰按钮」:  蓝占比 0.10 / 灰占比 0.80 / 饱和均值 18
+#   ⚠ 不能用模板分数区分: 抹成底色后 stamina_free 仍有 0.658(模板带卡片框),
+#     灰按钮 0.827 —— 0.68 这类阈值根本分不开, 只能看**颜色**。
+FREE_BAND = (60, 880, 730, 150)   # 「免费」键所在带(基准 x,y,w,h)
+FREE_BLOB_MIN = 6000              # 按钮实测 ~13000~14300 px; 小图标/文字块远小于此
+# 形状闸门(基准尺度): 按键实测 236x69, 旧帧(832x1507)缩到 ~232x64;
+# 卡面白字/图标常是矮长条或小方块 —— 宽高比 3.4 上下, 用它把「一条白字」挡掉
+FREE_BLOB_WH = (140, 360, 40, 110)   # (宽下限, 宽上限, 高下限, 高上限)
+FREE_BLOB_RATIO = (1.8, 5.5)         # 宽/高
 # 点体力入口的尝试次数 / 每次等弹窗的时间
 # ⚠ 2026-12-14: 首页刚进场后第一次点击可能被吞（见 goto_popup 注释），补点一次兜住。
 ENTRY_TRIES = 2
@@ -63,9 +90,55 @@ PLAN = """[dry] 计划:
   --> 等「免费」重现 = 本轮完成；最多 4 轮
   ⚠ 「关闭」播放中就已经在（文字层 0.86~0.98）；「已获得奖励」部分皮肤不显示
      → 不能当唯一出口；关掉广告页后还有「恭喜获得」要**点领取**（2026-10-14 病根）
-  ⚠ 次数用尽特征: 弹窗开着但没有「免费」按钮 → 关弹窗收尾
+  ⚠ 次数用尽特征: 弹窗开着但「免费」**变灰**(模板 ~0.73) → 关弹窗收尾
+  ⭐ 找不到「免费」先等 5s(弹窗淡入); 仍没有 → 颜色判: 灰=次数用尽 / 蓝=按坐标点 / 都不像=留证判失败
   ⚠ 2026-10-14: 广告层消失后 8s 内业务页没回 → 按次数用尽收尾(不再傻等超时)
   ⚠ 弹窗已在场则不重复点入口(否则会把弹窗点掉)"""
+
+
+def wait_free(sc: kit.Screen, idx: int = 0) -> "tuple | None":
+    """等「免费」按钮出现(每次都用 fresh 帧, 避开 0.45s 帧缓存)。
+
+    ⚠ 单帧判定会踩「弹窗淡入还没画完」——2026-12-24 就是这么把免费体力判成「次数用尽」的。
+    """
+    end = kit.now() + FREE_WAIT
+    while True:
+        hit = sc.look("stamina_free", fresh=True)["stamina_free"]
+        if hit is not None:
+            return hit
+        if sc.dry or kit.now() >= end:
+            return None
+        kit.nap(0.4)
+
+
+def free_state(sc: kit.Screen, img=None) -> tuple[str, "tuple[int, int] | None"]:
+    """模板失配时判「免费」键的真身: "on"=蓝(可点) / "grey"=已变灰(次数用尽) / "none"。
+
+    ⚠ 2026-12-24 补丁核心: 旧代码「查不到按钮 = 次数用尽 = 正常结束」→ 没领到却 code=0。
+      现在只有**真的看到灰按钮**才算次数用尽; 看到蓝的说明只是模板失配(按坐标点);
+      两者都不像 = 这帧不认识这个弹窗 → 交给上层判失败并留证。
+    """
+    x0, y0, w, h = _bot.ref_rect_to_client(*FREE_BAND, sc.w, sc.h)
+    roi = (sc.grab() if img is None else img)[y0:y0 + h, x0:x0 + w]
+    if roi.size == 0:
+        return "none", None
+    b, r = roi[:, :, 0].astype(int), roi[:, :, 2].astype(int)
+    mx, mn = roi.max(axis=2).astype(int), roi.min(axis=2).astype(int)
+    masks = {"on": (b - r > 80) & (b > 150),                     # 蓝底
+             "grey": ((mx - mn) < 25) & (mx > 100) & (mx < 230)}  # 灰底
+    for kind in ("on", "grey"):
+        n, _lab, st, ce = cv2.connectedComponentsWithStats(
+            (masks[kind].astype(np.uint8) * 255), 8)
+        wmin, wmax, hmin, hmax = FREE_BLOB_WH
+        rlo, rhi = FREE_BLOB_RATIO
+        blobs = [(int(ce[i][0]), int(ce[i][1]), int(st[i, 4])) for i in range(1, n)
+                 if st[i, 4] >= FREE_BLOB_MIN
+                 and wmin <= st[i, 2] <= wmax and hmin <= st[i, 3] <= hmax
+                 and rlo <= st[i, 2] / max(1, st[i, 3]) <= rhi]
+        if blobs:
+            blobs.sort(key=lambda t: -t[2])
+            return kind, (blobs[0][0] + x0, blobs[0][1] + y0)
+    return "none", None
 
 
 def popup_open(sc: kit.Screen) -> bool:
@@ -171,11 +244,25 @@ def one_round(sc: kit.Screen, idx: int) -> str:
         return "fail"
     log("弹窗已开")
 
-    free = sc.find("stamina_free")
+    free = wait_free(sc, idx)
+    by_pos = False
     if free is None:
-        log("没有「免费」按钮(次数用尽?) → 收尾")
-        close_popup(sc)
-        return "exhausted"
+        kind, pos = free_state(sc)
+        if kind == "grey":
+            log(f"「免费」按钮已变灰({pos}) → 今日次数已用完，正常收尾")
+            close_popup(sc)
+            return "exhausted"
+        if kind == "on":
+            # 模板失配但蓝按钮确实在场 → 按坐标点(否则整条用例白停一天)
+            log(f"⚠ 「免费」模板没命中，但蓝按钮在场 {pos}(颜色判据) → 按坐标点它")
+            free, by_pos = (pos[0], pos[1], 0.0), True
+        else:
+            # ⚠ 不许再当「次数用尽」: 这帧既不认识按钮、也没有灰按钮 → 报失败并留证
+            log(f"✗ 弹窗在，但「免费」既没出现也没变灰(等了 {FREE_WAIT:.1f}s, 颜色判据 none)"
+                f" → 判失败，不报「已领完」")
+            sc.shot(f"fs_no_free{idx}")
+            close_popup(sc)
+            return "fail"
 
     if sc.dry:
         log(f"[dry] 轮{idx}: 会点「免费」→ 广告 → 关闭/领取 → 等「免费」重现")
@@ -184,8 +271,12 @@ def one_round(sc: kit.Screen, idx: int) -> str:
     # 广告全链路（点「免费」→ 跳卡弹窗 → 关广告页 → 「恭喜获得」领取 → 回体力弹窗）
     #   2026-10-14 抽成公共封装 kit.play_ad：free_stamina / free_sweep 原先各写一套，
     #   都漏了「关闭」和「领取」两步（病根: 只等 ad_rewarded，部分广告皮肤压根不显示它）。
-    res = kit.play_ad(sc, entry="stamina_free", page="stamina_free",
-                      label="免费体力", timeout=AD_TIMEOUT)
+    if by_pos:
+        res = kit.play_ad(sc, pos=(free[0], free[1]), page="stamina_free",
+                          label="免费体力", timeout=AD_TIMEOUT)
+    else:
+        res = kit.play_ad(sc, entry="stamina_free", page="stamina_free",
+                          label="免费体力", timeout=AD_TIMEOUT)
     log(f"广告流程: {res}")
     if res == "ok":
         log("「免费」按钮重现，本轮完成 ✓")

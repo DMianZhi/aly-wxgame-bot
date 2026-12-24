@@ -3,13 +3,19 @@
 
 链路:
     首页 --(gd_entry 战队入口)--> 战队页 --(gd_donate_entry 捐献)--> 捐献页
-    --> 点**卡片底部的黄色支付键**(gd_gold_btn / gd_diamond_btn)
+    --> 点卡片底部按钮（2026-12-24 新版每张卡 **两个键**: 蓝「捐献1次」/ 黄「一键捐献」）
           金币: 直接「恭喜获得」
           钻石: 弹「确定要进行钻石捐献吗?」--> (勾「今日不再提示」) --> 确定
     -->「恭喜获得」--> claim_btn 领取 --> 回捐献页
     次数用完: 点后弹「XX捐献次数不足」(绿「确认」) --> 收掉 + 立即停手
 
-    ⚠ 入口是卡片**底部黄键**，不是卡片正中（点正中打在插画/EXP 条上，毫无反应）
+    ⭐ 2026-12-24 版本更新新增「一键捐献」: 一次点完当日剩余次数(3 次) → 用户口径
+      **改走一键捐献**, 循环到「次数不足」为止(次数上限仍由 times/--all 兜着);
+      找不到一键键(旧版本/换皮)时自动退回逐次「捐献1次」。
+    ⚠ 按钮**不裁模板**: 两张卡的按钮在同一条带上, 蓝/黄只差字色, 模板之间互命中
+      0.85~0.92(实测) → 改成「颜色 + 位置」判: 同色块左=金币卡、右=钻石卡
+      (标定见 BTN_BAND / _btn_centers 注释, 与 gd_chk 的勾选框判态同一思路)。
+    ⚠ 入口是卡片**底部按钮**，不是卡片正中（点正中打在插画/EXP 条上，毫无反应）
     ⚠ 确认弹窗与「次数不足」提示层都是**半透明遮罩**: 底下捐献页标志照样满血命中
       (gd_title 1.000 / gd_gold_btn 0.999) → 判层必须先把这两层挑出来，否则在模态上瞎点
     ⚠ 点击会丢（实测约一半首次点击被吞、页面毫无变化）→ 点后先等结果，
@@ -25,6 +31,8 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+import cv2
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -62,9 +70,55 @@ BTN = {
     "diamond": ("gd_diamond_btn", "钻石捐献 50"),
 }
 
+# ---- 2026-12-24 新版按钮判据(颜色 + 位置, 不裁模板) ----
+# 实测(845x1521 真帧 shots/_upd24_donate.png):
+#   蓝「捐献1次」 bbox(86,1103,146,58) c(159,1131) / bbox(474,1103,145,57) c(546,1131)
+#   黄「一键捐献」 bbox(252,1103,145,57) c(322,1131) / bbox(639,1103,145,59) c(710,1131)
+#   → 同一行, 左=金币卡、右=钻石卡; 蓝=1 次、黄=一键。
+#   为什么不用模板: 两张卡的按钮只差卡片底色, 实测「带价格行」的模板互命中 0.85~0.92,
+#   模板阈值 0.86 分不开(会点错卡 → 花错货币)。颜色 + 左右位置是硬判据。
+BTN_BAND = (55, 1075, 745, 115)   # 按钮行(基准坐标): x,y,w,h
+BTN_MIN_AREA = 4000               # 按钮实测 ~7000~7900; 卡边橙色装饰条 1506 → 排除
+BTN_MIN_H = 40                    # 同上(装饰条 h=15)
+BTN_V = 120                       # 亮度下限(两色共用)
+
+
+def _btn_centers(sc: kit.Screen, img=None) -> dict[str, tuple[int, int]]:
+    """捐献页两张卡的按钮中心: {gold_single, gold_one, diamond_single, diamond_one}。
+
+    按颜色找连通块(蓝=捐献1次 / 黄=一键捐献), 同色按 x 排序: 左=金币卡, 右=钻石卡。
+    判不出/缺色返回空字典(调用方据此报错或退回旧的逐次路径)。
+    """
+    import numpy as np  # 局部导入: 本用例其余部分不需要 numpy
+
+    x0, y0, w, h = _bot.ref_rect_to_client(*BTN_BAND, sc.w, sc.h)
+    reg = (sc.grab() if img is None else img)[y0:y0 + h, x0:x0 + w]
+    if reg.size == 0:
+        return {}
+    hsv = cv2.cvtColor(reg, cv2.COLOR_BGR2HSV)
+    hh, ss, vv = (hsv[:, :, i].astype(int) for i in range(3))
+    masks = {
+        "single": (hh > 95) & (hh < 115) & (ss > 120) & (vv > BTN_V),      # 蓝
+        "one": (hh > 15) & (hh < 35) & (ss > 140) & (vv > 150),            # 黄
+    }
+    out: dict[str, tuple[int, int]] = {}
+    for kind, mask in masks.items():
+        n, _lab, st, ce = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
+        blobs = [(int(ce[i][0]), int(ce[i][1]), int(st[i, 4]), int(st[i, 3]))
+                 for i in range(1, n)
+                 if st[i, 4] >= BTN_MIN_AREA and st[i, 3] >= BTN_MIN_H]
+        blobs.sort()
+        if len(blobs) < 2:
+            log(f"⚠ 按钮行里 {kind} 色块只有 {len(blobs)} 个(期望 2): {blobs}")
+            continue
+        out[f"gold_{kind}"] = (blobs[0][0] + x0, blobs[0][1] + y0)
+        out[f"diamond_{kind}"] = (blobs[-1][0] + x0, blobs[-1][1] + y0)
+    return out
+
 PLAN = """[dry] 计划:
   首页 --(gd_entry 战队入口)--> 战队页 --(gd_donate_entry 捐献)--> 捐献页
-  --> 点卡片底部黄键(gd_gold_btn 2000 / gd_diamond_btn 50)
+  --> 点卡片底部按钮: 优先黄「一键捐献」(2026-12-24 新版, 一次捐完当日剩余次数),
+      没有该键才退回蓝「捐献1次」(金币 2000 / 钻石 50)
           金币: 直接「恭喜获得」
           钻石: 弹「确定要进行钻石捐献吗?」--> (勾「今日不再提示」) --> 确定
   -->「恭喜获得」--> claim_btn 领取 --> 回捐献页
@@ -287,16 +341,47 @@ def enter_donate(sc: kit.Screen) -> bool:
     return False
 
 
-def donate_once(sc: kit.Screen, kind: str) -> tuple[bool, str]:
-    """点一次黄键 → (钻石:确认弹窗→确定) → 「恭喜获得」→ 领取 → 回捐献页。
+def _pick_button(sc: kit.Screen, kind: str,
+                 *, one_shot: bool = True) -> tuple["tuple[int, int] | None", str, bool]:
+    """选这一次要点的按钮: 返回 (坐标, 说明, 是否认出四键新版)。
+
+    四键新版(颜色全认得出) → 一键优先; 认不出 → 退回旧模板 `gd_gold_btn`/`gd_diamond_btn`。
+    拆成独立函数是为了让自检能只验「选哪个键」而不跑整条广告/领取链路。
+    """
+    tpl, _label = BTN[kind]
+    centers = _btn_centers(sc)
+    new_ui = all(f"{k}_{v}" in centers for k in BTN for v in ("one", "single"))
+    if new_ui:
+        order = ((f"{kind}_one", "一键捐献"), (f"{kind}_single", "捐献1次")) if one_shot \
+            else ((f"{kind}_single", "捐献1次"),)
+        for key, name in order:
+            if centers.get(key):
+                return centers[key], name, True
+    h = sc.find(tpl)
+    if h is None:
+        return None, "", new_ui
+    return (h[0], h[1]), "捐献1次", new_ui
+
+
+def donate_once(sc: kit.Screen, kind: str, *, one_shot: bool = True) -> tuple[bool, str]:
+    """点一次按钮 → (钻石:确认弹窗→确定) → 「恭喜获得」→ 领取 → 回捐献页。
+
+    入口选取(2026-12-24 新版)：
+      ① 页面能按颜色认出**四键新版**(蓝「捐献1次」×2 + 黄「一键捐献」×2)
+         → 优先黄「一键捐献」(one_shot=True, 一次捐完当日剩余次数); 该键缺失时退蓝「捐献1次」
+      ② 认不出新版(只有旧两键) → 退回模板 `gd_gold_btn` / `gd_diamond_btn`(旧行为不变)
+    ⚠ 必须有「四键齐全」才走颜色路径: 旧版页面的黄键就是唯一按钮, 只按颜色
+      会把旧页当成新版一键键(自检回放已复现) → 老页面走老模板。
 
     返回 (是否成功, 原因)。丢点击最多重试 CLICK_TRIES 次；
     一旦弹出「次数不足」提示层 → 立即收掉并停手(次数用尽的确切信号)。
     """
-    name, label = BTN[kind]
-    hit = sc.find(name)
-    if hit is None:
-        return False, f"找不到支付键({name})"
+    tpl, label = BTN[kind]
+    pos, how, new_ui = _pick_button(sc, kind, one_shot=one_shot)
+    if pos is None:
+        return False, f"找不到按钮({tpl}; 新版色块={'齐' if new_ui else '不全'})"
+    label = f"{how}({label})"
+    hit = (pos[0], pos[1], 1.0)          # 坐标入口: 与模板命中同形, 下游 sc.click 照用
 
     st = UNKNOWN
     for attempt in range(1, CLICK_TRIES + 1):
@@ -400,11 +485,12 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
     log(f"当前状态 {st}")
     if sc.dry:
         for k in kinds:
-            n, label = BTN[k]
+            _n, label = BTN[k]
             if st == DONATE:
-                hit = sc.find(n)
-                log(f"[dry] {label}: " + (f"命中 {hit[:2]} score={hit[2]:.3f} → 会点它"
-                                         if hit else "未命中"))
+                centers = _btn_centers(sc)
+                log(f"[dry] {label}: 一键捐献键="
+                    f"{centers.get(f'{k}_one') or '未命中'} / 捐献1次键="
+                    f"{centers.get(f'{k}_single') or '未命中'}")
             else:
                 log(f"[dry] {label}: 不在捐献页，需先进入(首页→战队→捐献)")
         log("[dry] 计划输出完毕(未点击)")
@@ -421,8 +507,11 @@ def run(sc: kit.Screen, args: kit.Args) -> bool:
                 log(f"[warn] 第 {i} 次前状态 {state(sc)} ≠ 捐献页 → 停手")
                 break
             _n, label = BTN[k]
-            log(f"{label} 第 {i}/{times} 次")
-            ok, why = donate_once(sc, k)
+            log(f"{label} 第 {i}/{times} 次(一键优先)")
+            ok, why = donate_once(sc, k, one_shot=True)
+            if not ok and why.startswith("找不到按钮"):
+                log("⚠ 画面里没有「一键捐献」键(旧版本?) → 退回逐次「捐献1次」")
+                ok, why = donate_once(sc, k, one_shot=False)
             if ok:
                 done += 1
                 log(f"  ✓ 捐献成功(累计 {done})")

@@ -7,7 +7,9 @@
     四页签依次(战机/装甲/副武器/僚机, qa_tab_*):
         扫列表(视口内不够就上滑)找「有绿装」的行 → 点该行主图 → 详情页(qa_dtitle)
           ┌ 数量面板: 每槽「−」点到变灰(=0); 绿槽「+」×2 → qa_ok 确定
-          │ qa_pickexp 选择经验 → qa_auto 自动选择 → qa_mok 确认
+          │ ⭐ 2026-12-24: 先把游戏里的「自动填充经验」开着(qa_autofill → 开关 → qa_af_save)
+          │    → 确定后经验自动配好, 下面三步**整段跳过**; 没开/旧版本才走
+          │    qa_pickexp 选择经验 → qa_auto 自动选择 → qa_mok 确认
           │ qa_go 快速进阶(黄) → 二次确认弹窗 qa_confirm → 「恭喜获得」→ claim_btn 领取
           └ 回详情页(材料刷新成游戏默认值) → 重复, 直到绿槽数量 < 2
         详情页 X(sweep_close) → **直接回背包**(实测, 不回列表页)
@@ -26,6 +28,16 @@
 ⚠ 已访问去重: 绿装只剩 1 件的行**榨不干、仍留在列表里**, 会被反复选中 → 死循环。
    用「行内主图裁剪 + 逐像素平均差」记住访问过的行(上滑后行位置变, 但行内容不变)。
    ⚠ 不用模板匹配做这层去重: 低对比裁剪上 TM_CCOEFF_NORMED 会在任意位置假命中(老坑)。
+⚠ 2026-12-24 版本更新(用户口径: 按新价改闸门 + 开启并保留自动填充):
+   · 「绿基材 + 2 绿」的金币 **5538 → 4538**(经验需求 843540 → 223500) → 成本闸门换字模
+     templates/qa_cost4538.png, COST_RECT 重测(区分度: 4538 真帧 1.000 / 旧价 0.525 /
+     事故帧 43966 0.404);
+   · 详情页右侧新增「自动」→「自动填充经验」面板(开关 + 大/小经验优先 + 保存), 开着时
+     数量一确定经验就自动配好 → 用例开启并保留它, 每轮省三次点击;
+   · 详情页/数量面板的**布局**也换了皮(槽中心 114/211/307/403 → 127/224/321/419,
+     材料格 92x86 → 82x118): 旧坐标实测**仍落在按钮与数字牌上**(绿/白牌判据、面板读数
+     [5,2,4,1] 都一次读对), 所以坐标没动 —— 动了会把老夹具全部打爆。
+
 ⚠ 二次确认弹窗是「消耗金币/经验高于手动进阶」的提示 + 「今日不再提示」勾选框:
    **不勾**那个框(不替用户改游戏设置), 每轮都当它存在来处理; 但它也可能已被勾掉而不弹,
    所以点完 qa_go 后按「弹窗或结果页」二选一等(见 refine_row)。
@@ -77,7 +89,13 @@ REFINE_SKIP = -2         # refine_row: 成本闸门不过 / 未选料 → 跳过
 #   现在: 第一次见到它 → 关弹窗(零消耗) → 置 _LOW_STOP → run_tab/run 立刻停, 后续全跳。
 _LOW_STOP = False        # True = 本轮已判「经验不足」→ 整个用例收工（不是只丢一行）
 EXPLOW_PICK = (280, 914)  # 兜底: 材料不足弹窗里「选择经验」蓝键中心(基准坐标, 模板失配时用)
-COST_IOU = 0.70           # 闸门门限。实测: 真帧 5538(2026-12-15 重裁) 1.000; 事故帧 43966 0.386
+COST_IOU = 0.70           # 闸门门限。实测: 新真帧 4538(2026-12-24 重裁) 1.000; 事故帧 43966 0.404
+#   ⚠ 2026-12-24 版本更新: 「调整经验与金币消耗数量让进阶更划算」——
+#     同一件「绿基材 + 2 件绿材料」的金币从 **5538 降到 4538**(经验需求 843540 → 223500,
+#     真机实测留证 shots/_upd24_qa_detail.png)。用户确认按新价改闸门:
+#     字模改成 templates/qa_cost4538.png, COST_RECT 跟着数字位置重测。
+#     区分度复测: 4538 真帧 1.000 / 旧价 5538 帧 0.525 / 事故帧 43966 0.404 → 照样分得开。
+#     旧注释存档(5538 时代的标定, 只作历史参考):
 #   ⚠ 2026-12-15 真机全线误拦(用户: 「识别不到 5538, 一直跳过」): 00:41 那轮每行都读到
 #     0.659 < 0.70 → 4 个页签 11 行全被跳过、进阶 0 次。**画面里确实是 5538**(留证
 #     _quickadv_cost_mismatch_1.png 放大可读), 是字模过时了: 旧字模是 814 宽帧裁的,
@@ -98,7 +116,8 @@ DETAIL_OPEN_TRIES = 3     # 点行主图进详情页的重试上限(见 _open_de
 DETAIL_OPEN_POLL = 8      # 每次点击后的轮询次数(0.5s 一拍 = 4s)
 COST_TRIES = 3            # 闸门读数次数: 转场/弹层没散干净时单帧会读塌(实测 0.035) →
 #   等一拍重读, 只为减少「误拦」; 读多少次都低于门限才算「不是 5538」。
-COST_RECT = (379, 810, 116, 30)   # 详情页「消耗资源」金币数字(基准坐标)
+COST_RECT = (428, 800, 82, 32)    # 详情页「消耗资源」金币数字(基准坐标, 2026-12-24 新版重测)
+#   新版数字白字实测 bbox 437..503 / 805..828(845x1521), 与字模同尺寸、留 8px/4px 边距。
 S_TH = 0.55              # S 徽标判据: 团块填充率下限(tile_s 现在返回合格徽标团的 fill)
 # 2026-10-10 重写为「团块几何」四约束(面积/紧实/填充/悬浮位, 见 S_CC_MIN 处标定):
 #   正: 真 S 徽标 fill 0.88(标定帧原帧与合成贴标一致)
@@ -114,11 +133,11 @@ DRY_SCROLL_GIVEUP = 4    # 连续这么多次滑屏都**没产出新行** → �
                          #   到底判据在**绿装稀疏(ys 为空)**时会被短路 → 一路滑满 SCROLL_MAX。
                          #   该判据保留(更准), 本条是不依赖绿格的兜底; 一旦真的产出新行会
                          #   在下方 return y, 所以这个计数只会因「连续无新行」而累加。
-GATE_BLOCK = True        # 成本闸门**拦截**(2026-11-02 用户口径): 金币不是 5538 → 不点快速进阶,
+GATE_BLOCK = True        # 成本闸门**拦截**(2026-11-02 用户口径): 金币不是 4538 → 不点快速进阶,
 #   本行放弃(REFINE_SKIP)、继续下一行。旧值 False(只告警)已被实跑证伪:
 #   09:41 那轮金币 43966(融合核弹)照样点了黄键 → 「快速进阶」是**一次打到极限品质**,
 #   一次就把整管经验烧光。闸门是「确认选料后、点黄键前」的免费检查点, 拦下零消耗。
-#   ⚠ 副作用(已知且接受): 非 5538 价位的装备行会被跳过。要临时放开改成 False。
+#   ⚠ 副作用(已知且接受): 非 4538 价位的装备行会被跳过。要临时放开改成 False。
 SAME_ROW_DIFF = 22.0     # 行裁剪「同一条」判定: 灰度平均差阈值(2026-11-19 放宽:
 #   旧值 12 配整格 88px 彩色裁剪 → 装备图标外圈的紫色流光动效两次截帧相位不同,
 #   平均差轻松 >12 → 同一行被当新行 → 反复点进同一装备(用户实抓)。中心 48x48 灰度
@@ -155,7 +174,8 @@ PLAN = """[dry] 计划:
       扫列表(视口内没有未处理的绿装行就上滑, 最多 4 次)
       有绿装行 → 点该行主图 → 详情页
           数量面板: 每槽「−」点到变灰(清零), 数出绿槽件数; 绿槽「+」×2 → 确定
-          选择经验 → 自动选择 → 确认
+          [自动填充已开] 经验由游戏自动配好(省掉选料三步)
+          [未开/旧版] 选择经验 → 自动选择 → 确认
           快速进阶(黄) → 二次确认弹窗(只点绿确认, 不动「今日不再提示」) → 领取
           ⚠ 弹「所选经验材料不足」→ 点蓝「选择经验」→ 关「选择材料」面板,
             本行放弃、继续下一行(绝不点绿「快速扫荡」)
@@ -319,6 +339,87 @@ def skip_if_mat_popup(sc: kit.Screen, rnd: int = 0) -> int | None:
             log("✗ 「尚未选择经验材料」弹窗关不掉 → 交给上层留证停手")
         return REFINE_SKIP
     return skip_if_exp_low(sc, rnd)
+
+
+# ----------------------------------------------------------------- 自动填充经验(2026-12-24 新版)
+# 版本更新新增「自动填充经验」: 详情页右侧「自动」绿键 → 面板里一个开关 + 大/小经验优先 + 保存。
+# 开着时**每次调整装备数量都会自动配好所需经验**(真机实测: 确定后 EXP 直接 223740/223500),
+# 所以用例的「选择经验 → 自动选择 → 确认」三步可以整段省掉。用户口径(2026-12-24):
+#   **开启并保留** —— 一次性改账号设置, 之后每天都省这三步。
+# ⚠ 开关不开的话旧三步照走(_AUTOFILL=False 分支), 所以这个功能是可选的, 面板/模板缺失也不致命。
+AF_SWITCH = (652, 537)   # 面板里「自动填充」开关中心(845x1521 实测, 颜色判态用)
+AF_SWITCH_TRIES = 3      # 拨开关后复核次数
+AF_SAT_MIN = 140         # 开关=开: 青底 实测 BGR(228,189,1) 饱和 228
+AF_SAT_MAX = 60          # 开关=关: 灰底 实测 BGR(131,121,107) 饱和 26
+_AUTOFILL: bool | None = None    # None=还没探过; True/False=已探到的状态
+
+
+def af_switch_on(sc: kit.Screen, img=None) -> bool | None:
+    """「自动填充」开关是否打开: 青底=开 / 灰底=关 / 读不到(面板不在)返回 None。"""
+    cx, cy = _bot.ref_to_client(*AF_SWITCH, sc.w, sc.h)
+    roi = sc.roi(cx - 12, cy - 10, 24, 20, img=img)
+    if roi.size == 0:
+        return None
+    px = roi.reshape(-1, 3).astype(int)
+    sat = float((px.max(axis=1) - px.min(axis=1)).mean())
+    if sat >= AF_SAT_MIN:
+        return True
+    if sat <= AF_SAT_MAX:
+        return False
+    return None
+
+
+def ensure_autofill(sc: kit.Screen) -> bool:
+    """确保游戏里的「自动填充经验」是开着的; 返回本次是否按「已开」处理。
+
+    ⚠ 只在详情页调用(面板是详情页上的弹层)。旧版本没有这个键 → 保持手动选料,
+      绝不当成错误: 模板缺失/面板打不开都退回 False(旧三步照走)。
+    """
+    global _AUTOFILL
+    if _AUTOFILL is not None:
+        return _AUTOFILL
+    if _find(sc, "qa_autofill") is None:
+        log("⚠ 详情页没有「自动」键(旧版本?) → 保持手动选料三步")
+        _AUTOFILL = False
+        return False
+    _tap(sc, "qa_autofill", "「自动」(自动填充经验)")
+    kit.nap(1.0)
+    if _find(sc, "qa_af_save", 0.90) is None:
+        log("⚠ 「自动填充经验」面板没打开 → 保持手动选料三步")
+        _AUTOFILL = False
+        return False
+    state = af_switch_on(sc)
+    if state is None:
+        log("⚠ 开关状态读不出(颜色不青不灰) → 不拨, 保持手动选料三步")
+        _tap(sc, "sweep_close", "X(关「自动填充经验」面板)", tries=1)
+        _AUTOFILL = False
+        return False
+    if state:
+        log("「自动填充经验」本来就是开着的 → 关面板继续")
+        _tap(sc, "sweep_close", "X(关「自动填充经验」面板)", tries=1)
+        kit.nap(NAP_UI)
+        _AUTOFILL = True
+        return True
+    # 关 → 开: 拨开关(至多 3 次, 每次复核颜色) → 保存
+    for i in range(AF_SWITCH_TRIES):
+        sc.click_base(*AF_SWITCH, "自动填充开关(关→开)" + ("" if i == 0 else f"·重试{i + 1}"))
+        kit.nap(0.7)
+        if af_switch_on(sc) is True:
+            break
+    if af_switch_on(sc) is not True:
+        log("⚠ 开关拨不到「开」→ 关面板, 退回手动选料三步(不改设置)")
+        _tap(sc, "sweep_close", "X(关「自动填充经验」面板)", tries=1)
+        _AUTOFILL = False
+        return False
+    if not _tap(sc, "qa_af_save", "保存(自动填充经验)", th=0.90):
+        log("⚠ 「保存」没点到 → 关面板, 退回手动选料三步")
+        _tap(sc, "sweep_close", "X(关「自动填充经验」面板)", tries=1)
+        _AUTOFILL = False
+        return False
+    kit.nap(NAP_OPEN)
+    log("✅ 已开启「自动填充经验」并保存 → 之后每轮省掉「选择经验/自动选择/确认」三步")
+    _AUTOFILL = True
+    return True
 
 
 def tab_selected(sc, img=None, *, fresh: bool = False) -> int | None:
@@ -790,7 +891,7 @@ def _white_mask(img):
 
 
 def _cost_iou(sc: kit.Screen, t) -> float | None:
-    """单帧读一次「消耗资源」金币白字与 5538 字模的 IoU; 截不到帧返回 None。"""
+    """单帧读一次「消耗资源」金币白字与 4538 字模的 IoU; 截不到帧返回 None。"""
     img = sc.grab()
     if img is None or img.size == 0:
         return None
@@ -822,18 +923,21 @@ def _cost_iou(sc: kit.Screen, t) -> float | None:
 
 
 def cost_ok(sc: kit.Screen) -> bool:
-    """详情页「消耗资源」金币是否正好 **5538**? —— 硬闸门(用户明确要求)。
+    """详情页「消耗资源」金币是否正好 **4538**? —— 硬闸门(用户明确要求)。
 
-    不是 5538 就说明选的装备/品质不对, 这时**绝不能**点快速进阶:「快速进阶」是
+    ⚠ 2026-12-24 改价: 版本把「绿基材 + 2 绿」从 5538 降到 4538(用户确认按新价改闸门),
+      字模与 COST_RECT 一并重裁重测(见文件头 COST_IOU 处的标定)。
+
+    不是 4538 就说明选的装备/品质不对, 这时**绝不能**点快速进阶:「快速进阶」是
     **一次打到极限品质**, 一按就把整管经验烧光(2026-11-02 实跑事故: 金币 43966 的
     融合核弹照样点了黄键 → 经验被耗尽)。闸门落在「选料面板确认后、点黄键前」——
     这一步还没花任何金币/材料, 是免费检查点, 拦下零消耗。
     为什么用白字掩码 IoU 而不是模板匹配: 「5538」/「5536」这种只差一位的数,
     归一化相关仍有 ~0.9, 门限分不开; 掩码里差一位就丢 ~1/4 面积 → IoU 掉到 0.8 以下。
     读数兜底: 转场/弹层没散干净时单帧会读塌(实测 0.035) → 重读 COST_TRIES 次取最高,
-    仍不过才判「不是 5538」(宁拦不放: 拦错只是少进阶一行, 放过就是烧光经验)。
+    仍不过才判「不是 4538」(宁拦不放: 拦错只是少进阶一行, 放过就是烧光经验)。
     """
-    t = _tpl("qa_cost5538")
+    t = _tpl("qa_cost4538")
     if t is None:
         log("⚠ 成本闸门: 模板缺失 → 跳过检查")
         return True
@@ -851,7 +955,7 @@ def cost_ok(sc: kit.Screen) -> bool:
         if attempt < COST_TRIES:
             kit.nap(0.35)          # 转场/弹层散开需要时间 → 等一拍再读
     log(f"成本闸门: 金币白字 IoU={best:.3f} (需 ≥{COST_IOU}, 已重读 {COST_TRIES} 次) "
-        f"→ 判定「不是 5538」")
+        f"→ 判定「不是 4538」")
     return False
 
 
@@ -1221,6 +1325,7 @@ def refine_row(sc: kit.Screen) -> int:
 
     REFINE_SKIP = 成本闸门不过 / 弹「所选经验材料不足」→ 本行放弃, 由上层关页继续下一行。
     """
+    ensure_autofill(sc)          # 新版「自动填充经验」: 开着就省掉选料三步(见函数注释)
     done = 0
     for rnd in range(1, ROW_MAX + 1):
         img = sc.grab()
@@ -1302,16 +1407,25 @@ def refine_row(sc: kit.Screen) -> int:
             return -1
         # 材料不足弹窗返回 REFINE_SKIP 时, 已完成的轮次(done)不能丢 ——
         # 否则合并成功却在统计里记 0(2026-11-23 实跑: 绿6行合 2 次后经验见底, 日志计 0)。
-        if not _tap(sc, "qa_pickexp", "选择经验"):
+        if _AUTOFILL:
+            # ⭐ 2026-12-24 新版功能「自动填充经验」开着时: 数量一确定, 游戏就把所需经验
+            #   配好(真机实测: 确定后 EXP 直接 223740/223500, 金币 4538) —— 「选择经验 →
+            #   自动选择 → 确认」三步全可省, 正是更新说明里的「省材料也省操作」。
+            #   ⚠ 经验不够时弹窗改在「确定」这一刻弹(旧版是点黄键/自动选择时才弹),
+            #     所以确定后先瞄一眼两种材料弹窗再往下走。
+            r = skip_if_exp_low(sc, rnd) or skip_if_mat_popup(sc, rnd)
+            if r is not None:
+                return done
+        elif not _tap(sc, "qa_pickexp", "选择经验"):
             r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
-        if not _tap(sc, "qa_auto", "自动选择"):
+        elif not _tap(sc, "qa_auto", "自动选择"):
             r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
-        if not _tap(sc, "qa_mok", "确认(选料面板)"):
+        elif not _tap(sc, "qa_mok", "确认(选料面板)"):
             r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done
-        # ★ 硬闸门: 消耗金币 != 5538 → **绝不点快速进阶**(2026-11-02 用户口径)。
+        # ★ 硬闸门: 消耗金币 != 4538 → **绝不点快速进阶**(2026-11-02 用户口径; 2026-12-24 改价)。
         #   「快速进阶」是一次打到极限品质, 按一下就把整管经验烧光 —— 实跑事故: 金币
         #   43966 的融合核弹先「告警」再照样点黄键, 经验当场见底。此处是「确认选料后、
         #   点黄键前」的免费检查点: 拦下 = 关面板退行, 零消耗; 放过 = 不可逆。
@@ -1320,10 +1434,10 @@ def refine_row(sc: kit.Screen) -> int:
             if GATE_BLOCK:
                 global _GATE_BLOCKS
                 _GATE_BLOCKS += 1
-                log(f"✗ 第 {rnd} 轮成本不是 5538 → 拦住, **不点快速进阶**"
+                log(f"✗ 第 {rnd} 轮成本不是 4538 → 拦住, **不点快速进阶**"
                     f"(本行放弃, 零消耗; 留证 cost_mismatch_{rnd})")
                 return REFINE_SKIP
-            log(f"⚠ 第 {rnd} 轮成本不是 5538(告警, GATE_BLOCK=False → 仍会点黄键) → 已留证")
+            log(f"⚠ 第 {rnd} 轮成本不是 4538(告警, GATE_BLOCK=False → 仍会点黄键) → 已留证")
         if not _tap(sc, "qa_go", "快速进阶"):
             r = skip_if_mat_popup(sc, rnd)
             return -1 if r is None else done

@@ -71,7 +71,9 @@ NOPICK = "_qa_s20_nopick.png"       # 真帧(845x1521, 2026-12-13 事故): 快�
 GATE_NEG = "_qa_gate_43966.png"     # 真帧(816x1507, 2026-11-02 事故): 消耗金币 **43966**
 #   当时闸门只告警 → 照样点了黄键 → 经验被一次性烧光(用户报的 bug)。
 #   ⚠ 独立命名(拷自当时留证 _quickadv_cost_mismatch_1.png): 留证名会被下次实跑重写。
-GATE_POS = "_qa_cost_5538_real.png"  # 真帧(845x1521, 2026-12-15): 消耗金币**确实是 5538**
+GATE_POS = "_upd24_qa_detail.png"    # 真帧(845x1521, 2026-12-24 新版): 消耗金币**确实是 4538**
+#   ⚠ 2026-12-24 版本把「绿基材+2绿」从 5538 降到 4538 → 旧的正样本帧(_qa_cost_5538_real.png)
+#     现在应当被判**拦住**(实测 IoU 0.525 < 0.70), 正好可以当「旧价必须拦」的反例。
 #   ⚠ 为什么非要一张真正样本: 旧自检的正样本是 _patch_5538「把字模贴回画面」(自证 ≈1.0),
 #     字模一旦过时它永远测不出来 —— 2026-12-15 00:41 那轮就整批误拦(每行 0.659 < 0.70,
 #     11 行全跳过、进阶 0 次), 自检却是绿的。真帧正样本才能锁住「字模对得上真机」。
@@ -488,13 +490,13 @@ class _Still:
         return (self.img if img is None else img)[by:by + bh, bx:bx + bw]
 
 
-def _patch_5538(img):
-    """把事故帧的金币区**盖成 5538** → 闸门正样本(不必再找一张真帧)。
+def _patch_4538(img):
+    """把事故帧的金币区**盖成 4538** → 闸门正样本(不必再找一张真帧)。
 
-    模板 qa_cost5538 本就是从这块区域裁的(带深蓝底 + 白字), 按 COST_RECT 的映射位置
+    模板 qa_cost4538 本就是从这块区域裁的(带深蓝底 + 白字), 按 COST_RECT 的映射位置
     贴回去, 与 cost_ok 的判定口径完全一致 → 正样本 IoU 期望 ≈1.0。
     """
-    t = qa._tpl("qa_cost5538")
+    t = qa._tpl("qa_cost4538")
     if t is None or img is None:
         return None
     out = img.copy()
@@ -509,13 +511,16 @@ def _patch_5538(img):
 
 
 def case_cost_gate(rp):
-    """⑦b 成本闸门(2026-11-02 事故回归): 金币不是 5538 → **绝不点快速进阶**。
+    """⑦b 成本闸门(2026-11-02 事故回归): 金币不是 4538 → **绝不点快速进阶**。
+
+    ⚠ 2026-12-24 改价(5538 → 4538)后本用例照旧: 事故帧 43966 仍被拦, 只是「正样本」
+      改成把金币区盖成 4538。
 
     事故: 09:41 那轮金币 43966(融合核弹), 旧代码只「告警」→ 照样点了黄键 ——
     「快速进阶」是一次打到极限品质, 一按就把整管经验烧光。
     断言三层:
-      ① 事故真帧 → cost_ok False(闸门判「不是 5538」);
-      ② 同一帧把金币区盖成 5538 → cost_ok True(好行不能被误拦, 否则用例啥也不干);
+      ① 事故真帧 → cost_ok False(闸门判「不是 4538」);
+      ② 同一帧把金币区盖成 4538 → cost_ok True(好行不能被误拦, 否则用例啥也不干);
       ③ 控制流: cost_ok False → 返回 REFINE_SKIP 且**一次都没点 qa_go**;
          cost_ok True → 照常点 qa_go(证明拦截没把正常链路带坏)。
     """
@@ -523,7 +528,7 @@ def case_cost_gate(rp):
 
     img = rp.imgs[0]
     neg = qa.cost_ok(_Still(img))
-    pos_img = _patch_5538(img)
+    pos_img = _patch_4538(img)
     pos = qa.cost_ok(_Still(pos_img)) if pos_img is not None else False
 
     sc = _sc(rp)
@@ -563,7 +568,7 @@ def case_cost_gate(rp):
 
     good = (neg is False and pos is True and got_block == qa.REFINE_SKIP and no_go
             and got_ok == 1 and did_go and len(feeds) >= 1 and blocks == 1)
-    return good, (f"事故帧(43966)判={neg}(期望 False) 盖成5538后判={pos}(期望 True) "
+    return good, (f"事故帧(43966)判={neg}(期望 False) 盖成4538后判={pos}(期望 True) "
                   f"闸门拦→返回={got_block}(期望 {qa.REFINE_SKIP}) 拦后点快速进阶={not no_go}(期望 False) "
                   f"放行→进阶={got_ok}(期望 1) 放行点快速进阶={did_go}(期望 True) "
                   f"闸门拦截计数={blocks}(期望 1) "
@@ -571,17 +576,18 @@ def case_cost_gate(rp):
 
 
 def case_cost_gate_real(rp):
-    """⑦d 成本闸门**真帧正样本**(2026-12-15 误拦回归): 真 5538 必须放行。
+    """⑦d 成本闸门**真帧正样本**(2026-12-15 误拦回归; 2026-12-24 换成新价 4538)。
 
     00:41 那轮: 字模是 814 宽旧帧裁的(左边还带金币高光白点), 真机读到 0.659 < 0.70
-    → 4 个页签 11 行全判「不是 5538」跳过, 进阶 0 次。字模按真帧重裁后应 ≈1.0。
+    → 4 个页签 11 行全判「不是 5538」跳过, 进阶 0 次。**旧字模自证永远测不出这种过时**,
+    所以这条坚持用「真机原帧」当正样本 —— 2026-12-24 改价时也是这么发现字模要重裁的。
     断言: 真帧 cost_ok True(放行); 门槛必须有余量(不低于 COST_IOU + 0.2)。
     """
     img = rp.imgs[0]
     got = qa.cost_ok(_Still(img))
-    iou = qa._cost_iou(_Still(img), qa._tpl("qa_cost5538"))
+    iou = qa._cost_iou(_Still(img), qa._tpl("qa_cost4538"))
     good = bool(got) and iou is not None and iou >= qa.COST_IOU + 0.2
-    return good, (f"真帧 5538 判={got}(期望 True) IoU={iou:.3f}"
+    return good, (f"真帧 4538 判={got}(期望 True) IoU={iou:.3f}"
                   f"(期望 ≥{qa.COST_IOU + 0.2:.2f}, 门限 {qa.COST_IOU})")
 
 class _MiniSc:
@@ -777,8 +783,8 @@ def main() -> int:
         ("经验见底 → 本页签立刻收手(不再逐行白试)", [GATE_POS], case_low_stop_tab),
         ("经验见底 → 后续页签全部跳过", [GATE_POS], case_low_stop_run),
         ("未选料弹窗 → 取消进阶关掉、本行放弃(2026-12-13)", [NOPICK], case_no_pick),
-        ("成本闸门(金币≠5538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
-        ("成本闸门真帧正样本(真 5538 必须放行, 2026-12-15 误拦)", [GATE_POS], case_cost_gate_real),
+        ("成本闸门(金币≠4538 → 绝不点快速进阶)", [GATE_NEG], case_cost_gate),
+        ("成本闸门真帧正样本(真 4538 必须放行, 2026-12-24 改价后重校)", [GATE_POS], case_cost_gate_real),
     ]
     if not ok_fix:
         print("[SKIP] 缺真帧组 → 只跑不依赖整轮帧组的场景")
