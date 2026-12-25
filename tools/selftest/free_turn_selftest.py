@@ -25,6 +25,7 @@ F = {
     "free": "_rec_turn_page.png",          # 转盘页·中心键=每日首次免费
     "paid": "_rec_turn_page_paid.png",     # 转盘页·中心键=购买💎30（冷却）
     "claim": "_rec_turn_claim.png",        # 「恭喜获得」+ 领取
+    "free_v2": "_turn_page_v2.png",        # 转盘页·换皮版(2026-12-25: 「立即刷新」加宽 124→201)
 }
 
 
@@ -44,6 +45,16 @@ def case_already(rp):
     good = ok and not rp.real_clicks
     return good, f"已在转盘页直接返回={ok} 点击={rp.real_clicks}(期望空)"
 
+
+def case_goto_v2(rp):
+    """⭐ 2026-12-25 换皮: 旧 turn_refresh 在当天帧上只有 0.770 → 判死整条用例。
+
+    夹具就是当天失败的留证帧(页面正中「每日首次免费」0.997, 人明明已在转盘页)，
+    修法是给「立即刷新」补 turn_refresh_v2 变体 —— 这里断言能判出转盘页、且不留失败证。
+    """
+    ok = ft.goto_turn_page(sc())
+    good = ok and len(rp.real_clicks) == 2 and not rp.shots
+    return good, f"换皮帧 判进入={ok} 点击={rp.real_clicks}(期望 2 下) 留证={rp.shots}(期望空)"
 
 def case_turn_free(rp):
     ok = ft.one_turn(sc())
@@ -87,6 +98,7 @@ if __name__ == "__main__":
     st.run_one("free_turn 离线自检（点击驱动状态机，不消耗次数）", [
         ("首页→寻宝→转盘 导航", [F["home"], F["treasure"], F["free"]], case_goto),
         ("已在转盘页不重复点", [F["free"]], case_already),
+        ("换皮转盘页(12-25 实帧)仍判进入", [F["home"], F["treasure"], F["free_v2"]], case_goto_v2),
         ("免费态→抽奖→领取", [F["free"], F["claim"], F["paid"]], case_turn_free),
         ("冷却态护栏（不许点）", [F["paid"]], case_turn_paid_guard),
         ("dry 只出计划且零副作用", [F["free"]], case_turn_dry),

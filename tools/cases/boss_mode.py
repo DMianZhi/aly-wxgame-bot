@@ -45,6 +45,14 @@ from wb.kit import log  # noqa: E402
 TH = 0.85
 FIGHT_TIMEOUT = 480         # 单站(闪击3次)最长等待: 每轮 40~80s + 加载缓冲(自检会改小)
 STATION_WAIT = 1.7          # 点空间站后等进站（2026-10-17: 3.0→1.7，判层会复查）
+# ⭐ 2026-12-25 点「BOSS模式」后列表页有淡入动画：1.7s 单帧判页撞在半透明中途 →
+#   page()=unknown → 整站放弃（logs/bossmode_20261225-093019.log 战机站，留证帧上
+#   铭牌最高 boss_stn_pegasus 0.609、同画面 1s 后装甲站就判出 bosslist）。
+#   现在点完 BOSS模式 先等列表页出现，再进主循环判页。
+LIST_WAIT = 6.0            # 点「BOSS模式」后等列表页出现（淡入/加载）
+LIST_PROBE = 0.8           # 等列表页时的复查间隔
+UNKNOWN_RETRY = 3          # 判出 unknown 时额外复查几次（转场/淡入/加载中途）
+UNKNOWN_RETRY_WAIT = 1.2   # 每次复查间隔
 STATIONS = {
     "pegasus": ("boss_stn_pegasus", "战机"),
     "drago":   ("boss_stn_drago",   "装甲"),
@@ -110,6 +118,34 @@ def on_boss_list(sc: kit.Screen) -> bool:
     return any(_find(sc, m) is not None for m in BOSS_LIST_MARKS)
 
 
+def wait_boss_list(sc: kit.Screen, timeout: float = LIST_WAIT) -> bool:
+    """多帧等 BOSS 列表页出现（淡入/加载中途铭牌只有 0.6 分，单帧判会判成 unknown）。"""
+    end = kit.time.time() + timeout
+    while True:
+        if on_boss_list(sc):
+            return True
+        if sc.dry or kit.time.time() >= end:
+            return False
+        kit.nap(LIST_PROBE)
+
+
+def wait_station(sc: kit.Screen, tpl: str, timeout: float = LIST_WAIT):
+    """多帧等某空间站铭牌浮现。
+
+    ⭐ 2026-12-25 战机站: 列表页「超限模式」键(活动期)先浮现、铭牌后浮现 —— 实测同一帧上
+    boss_hyper 0.993 而 boss_stn_pegasus 只有 0.609(<0.85)，page() 判 bosslist 却找不到目标站,
+    旧版当场「列表页找不到××空间站」放弃整站(留证 _bossmode_nostation_*)。铭牌浮上来再判。
+    """
+    end = kit.time.time() + timeout
+    while True:
+        hit = _find(sc, tpl)
+        if hit is not None:
+            return hit
+        if sc.dry or kit.time.time() >= end:
+            return None
+        kit.nap(LIST_PROBE)
+
+
 def on_station(sc: kit.Screen) -> bool:
     """站内挑战页: 有「闪击/出击」键；或次数用尽时闪击键消失，用站内独有的「装备UP」键兑现。
 
@@ -168,6 +204,8 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
             kit.nap(1.4)
         elif p == "bosslist":
             st = _find(sc, tpl)
+            if st is None:                       # 铭牌可能还在淡入 → 等它浮现
+                st = wait_station(sc, tpl)
             if st is None:
                 log(f"列表页找不到「{name}」空间站")
                 sc.shot(f"nostation_{key}")
@@ -185,7 +223,11 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
                 log("关卡页找不到 BOSS 模式入口")
                 return False
             sc.click(sb, "BOSS模式(stage_boss)")
-            kit.nap(1.7)
+            if not sc.dry:
+                if wait_boss_list(sc):
+                    log("已进入 BOSS 列表页")
+                else:
+                    log(f"点「BOSS模式」后 {LIST_WAIT:.1f}s 未见列表页 → 复查判页")
         elif p == "home":
             btn = _find(sc, "stage_btn")
             if btn is None:
@@ -204,6 +246,17 @@ def goto_station(sc: kit.Screen, key: str) -> bool:
                 continue
             if kit.dismiss_group_popup(sc):
                 log("检出首页活动弹窗，关掉后重判")
+                continue
+            # ⭐ 2026-12-25 战机站: 点 BOSS模式 后列表页铭牌还在淡入 → page()=unknown →
+            #   整站直接放弃(同画面 1s 后就能判出 bosslist)。unknown 不立刻收手: 多探几帧。
+            nxt = "unknown"
+            for _ in range(UNKNOWN_RETRY):
+                kit.nap(UNKNOWN_RETRY_WAIT)
+                nxt = page(sc)
+                if nxt != "unknown":
+                    break
+            if nxt != "unknown":
+                log(f"复查为 {nxt} → 按真实页面重走")
                 continue
             log("未知页面(非首页/关卡页/BOSS列表/站内)，请人工确认")
             sc.shot(f"unknown_{key}")

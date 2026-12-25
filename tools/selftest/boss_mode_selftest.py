@@ -40,10 +40,15 @@ STN_END = "_boss_strike_final.png"               # 站内页(闪击收尾)
 STN_REF = "_boss_ref_scale.png"                  # 站内页(缩放参考)
 STN_OLD = "_bossmode_unknown_cygnus.png"         # 站内页(曾被判 unknown)
 EQP = "_bossmode_fight_timeout.png"              # 站内 + 装备UP选择弹窗
-PRM_PEG = "_bossmode_nodialog_pegasus.png"       # 次数耗尽提示(叠在列表页)
-PRM_DRA = "_bossmode_nodialog_drago.png"         # 次数耗尽提示(装甲站)
-PRM_REF = "ref_boss_prompt.png"                  # 次数耗尽提示(参考图)
-UNK0 = "_boss_unknown_state.png"                 # 非 BOSS 页面
+# ⚠ 2026-12-25: 原 PRM_PEG/PRM_DRA 用的是 `_bossmode_nodialog_*.png`，实测这两帧**没有**提示层
+#   (boss_noattempts 只有 0.152，就是「点了出击但对话框没来」的普通站内页，名字 nodialog 正是此意)
+#   → 「次数用尽」用例一直在等一个不存在的提示，长期 FAIL。真提示层只有 ref_boss_prompt.png
+#   (boss_noattempts 1.000 / boss_confirm_ok 0.995)。
+PRM_REF = "ref_boss_prompt.png"                  # 次数耗尽提示(真帧)
+FADEIN = "_bossmode_list_fadein.png"             # 列表页淡入中途(2026-12-25 战机站在此被判 unknown)
+# ⚠ 2026-12-25: UNK0 本来就是**首页**(截图里底部「闯关模式」黄键清清楚楚)，当年 stage_btn 模板
+#   在它上面没命中才被记成 unknown。现在判 page()=home，期望跟着改成 home。
+UNK0 = "_boss_unknown_state.png"                 # 首页(曾因 stage_btn 失配被误判 unknown)
 UNK1 = "_diag_now.png"                           # 扫荡面板+背包已满(非 BOSS 页面)
 
 # ---- 合成帧（局内战斗，用真模板贴深底）----
@@ -64,10 +69,8 @@ PAGE_CASES = [
     (STN_REF, {"station"}, None, "站内页(缩放标定参考)"),
     (STN_OLD, {"station"}, None, "站内页(曾被判 unknown 那次)"),
     (EQP, {"station"}, "boss_equipup_title", "站内+装备UP选择弹窗"),
-    (PRM_PEG, {"prompt"}, "boss_noattempts", "次数耗尽提示(叠在列表页上)"),
-    (PRM_DRA, {"prompt"}, "boss_noattempts", "次数耗尽提示(装甲站)"),
-    (PRM_REF, {"prompt"}, "boss_noattempts", "次数耗尽提示(参考图)"),
-    (UNK0, {"unknown"}, None, "非 BOSS 页面(未知态)"),
+    (PRM_REF, {"prompt"}, "boss_noattempts", "次数耗尽提示(真帧, 叠在站内页上)"),
+    (UNK0, {"home"}, None, "首页(曾误判 unknown)"),
     (UNK1, {"unknown"}, None, "扫荡面板+背包已满(非 BOSS 页面)"),
 ]
 DIALOGS = ("boss_revive_diamond", "boss_equipup_title", "boss_result_next",
@@ -78,11 +81,14 @@ DIALOGS = ("boss_revive_diamond", "boss_equipup_title", "boss_result_next",
 #   boss_stn_pegasus@列表页(256,1097) / boss_flash@站内(308,1418)
 #   boss_back@STN_CYG(726,1457) / boss_confirm_ok@提示层(418,913)
 STAGE_PAGE = "snap_20261008_091133.png"          # 真帧: 关卡页(stage_boss, 无 stage_btn)
-C_STAGE = (620, 1383)
-C_BOSS = (328, 1450)
-C_PEGASUS = (256, 1097)
-C_FLASH = (308, 1418)
-C_BACK = (726, 1457)
+# ⚠ 2026-12-25 重标定: 换肤/模板更新后命中点整体挪了几像素, 旧值(stage 620,1383 / pegasus 256,1097 /
+#   back 726,1457 / flash 308,1418) 让三条场景假 FAIL(点击其实都落在按钮内, 流程也走通了)。
+#   现值 = 当前模板在上述夹具帧上的实测命中点; 容差仍 ±6px。
+C_STAGE = (616, 1372)
+C_BOSS = (329, 1450)
+C_PEGASUS = (259, 1090)
+C_FLASH = (309, 1404)
+C_BACK = (721, 1444)
 C_CONFIRM = (418, 913)
 # 技能兜底坐标: **按 battle.SKILL_XY + st.RECT 现算**, 别再硬编码 —— 夹具窗口尺寸一改,
 # 硬编码值立刻过期: 812x1518 时代写死 (723,1297); 换 814x1507 后实际落点变 (721,1288),
@@ -108,8 +114,10 @@ def _paste_dark(name: str, tpl: str, cx: int, cy: int) -> None:
 
 
 def ensure_fixtures() -> bool:
-    for f in (LIST0, STN_CYG, STN_AND, STN_END, STN_REF, STN_OLD, EQP,
-              PRM_PEG, PRM_DRA, PRM_REF, UNK0, UNK1):
+    # ⚠ 2026-12-25: STN_AND(_bossmode_noflash_andro.png) 从未入库(自 2e5a899 起就缺) →
+    #   旧写法整份自检 [SKIP] 退出, 11 个场景长期没跑过。僚机站内页那条改成**缺帧就跳过该条**,
+    #   别的场景照跑(缺帧时 case_pages 里会明示 [SKIP])。
+    for f in (LIST0, STN_CYG, STN_END, PRM_REF, FADEIN, "_guildtest_home.png", STAGE_PAGE):
         if not (SHOTS_DIR / f).is_file():
             print(f"[SKIP] 缺真帧夹具 {f}")
             return False
@@ -118,29 +126,27 @@ def ensure_fixtures() -> bool:
     if not _p845.is_file():                        # 基准尺寸(845x1521) → 省掉多候选重采样
         cv2.imwrite(str(_p845), np.full((1521, 845, 3), 16, np.uint8))
         made.append(IDLE845)
-    for name, tpl, cx, cy in (
-        (IDLE, None, 0, 0),
-        (REVIVE, "boss_revive_diamond", 200, 420),
-        (EQUIPUP, "boss_equipup_title", 200, 700),
-        (RESULT, "boss_result_next", 200, 520),
+    # ⚠ 2026-12-25: 装备UP 弹窗帧必须**一次贴全**（标题 + 确认键）。旧写法用 note 文件记
+    #   「ok 键已补过」—— 帧被清掉重建后 note 还在 → 新帧没有确认键 → 局内状态机点的是标题位
+    #   (200,700 而不是 200,900)，长期假 FAIL。
+    for name, tpls in (
+        (IDLE, ()),
+        (REVIVE, (("boss_revive_diamond", 200, 420),)),
+        (EQUIPUP, (("boss_equipup_title", 200, 700), ("boss_equipup_ok", 200, 900))),
+        (RESULT, (("boss_result_next", 200, 520),)),
     ):
         p = SHOTS_DIR / name
         if p.is_file():
             continue
-        if tpl is None:
-            cv2.imwrite(str(p), np.full((1518, 812, 3), 16, np.uint8))
-        else:
-            _paste_dark(name, tpl, cx, cy)
+        img = np.full((1518, 812, 3), 16, np.uint8)
+        for tpl, cx, cy in tpls:
+            t = cv2.imread(str(TEMPLATE_PATH(tpl)))
+            h, w = t.shape[:2]
+            x0, y0 = max(0, cx - w // 2), max(0, cy - h // 2)
+            reg = img[y0:y0 + h, x0:x0 + w]
+            img[y0:y0 + h, x0:x0 + w] = np.where(t > 20, t, reg)
+        cv2.imwrite(str(p), img)
         made.append(name)
-    if (SHOTS_DIR / EQUIPUP).is_file() and not (SHOTS_DIR / "_ts_equipup_ok.note").is_file():
-        _paste_dark("_ts_tmp_ok.png", "boss_equipup_ok", 200, 900)
-        base = cv2.imread(str(SHOTS_DIR / EQUIPUP))
-        t = cv2.imread(str(SHOTS_DIR / "_ts_tmp_ok.png"))
-        base = np.where(t > 20, t, base)          # 把「确认」键也贴上去
-        cv2.imwrite(str(SHOTS_DIR / EQUIPUP), base)
-        (SHOTS_DIR / "_ts_equipup_ok.note").write_text("equipup_ok 已合成", encoding="utf-8")
-        (SHOTS_DIR / "_ts_tmp_ok.png").unlink()
-        made.append("equipup_ok 补丁")
     if made:
         print(f"[生成] 合成夹具 {', '.join(made)}（深底 + 真模板）")
     return True
@@ -167,8 +173,12 @@ def case_pages(rp):
     """① 判页专场：12 张真帧逐一判定（真匹配、真代码路径）。"""
     sc = _sc()
     bad = []
-    for i, (f, want_pages, want_dlg, label) in enumerate(PAGE_CASES):
-        rp.idx = i                       # 直接指定帧（不靠点击推进）
+    avail = [c for c in PAGE_CASES if (SHOTS_DIR / c[0]).is_file()]
+    skipped = [c[3] for c in PAGE_CASES if not (SHOTS_DIR / c[0]).is_file()]
+    for label in skipped:                # 缺帧只跳过这一条，别的照测（别整场 SKIP）
+        print(f"  [SKIP] {label:30s} 缺真帧夹具")
+    for k, (f, want_pages, want_dlg, label) in enumerate(avail):
+        rp.idx = k                       # 直接指定帧（不靠点击推进；序号按**存在帧**排）
         got_page = bm.page(sc)           # ← 生产代码本体，不是副本
         got_dlg = _dialog(sc, want_dlg)
         ok = got_page in want_pages and (want_dlg is None or got_dlg == want_dlg)
@@ -176,7 +186,8 @@ def case_pages(rp):
               f"(期望 {'/'.join(want_pages)}) 弹窗 {str(got_dlg):20s}(期望 {want_dlg})")
         if not ok:
             bad.append(label)
-    return not bad, f"判页失败项={bad or '无'}"
+    tail = f" (缺帧跳过 {len(skipped)} 条: {', '.join(skipped)})" if skipped else ""
+    return not bad, f"判页失败项={bad or '无'}{tail}"
 
 
 def case_nav(rp):
@@ -185,6 +196,15 @@ def case_nav(rp):
     clicks_ok = st.check_clicks("导航", rp.real_clicks, [C_STAGE, C_BOSS, C_PEGASUS])
     return ok and clicks_ok, f"到达={ok} 点击={rp.real_clicks}"
 
+
+def case_list_fadein(rp):
+    """⭐ 2026-12-25 战机站: 点「BOSS模式」后列表页铭牌还在淡入(最高 0.609) → 判 unknown → 整站放弃。
+
+    夹具是当天那张留证帧 + 稳定后的列表页(stuck_prompt)。修法: 点完 BOSS模式 先等列表页、
+    unknown 再复查几帧 —— 这里断言能从淡入帧兜到列表页并进站(不再以 unknown 收手)。
+    """
+    ok = bm.goto_station(_sc(), "pegasus")
+    return ok and not rp.shots, f"从淡入帧到达站内={ok} 留证={rp.shots}(期望空)"
 
 def case_nav_from_other_station(rp):
     """③ 已在别站：先「返回」回列表，再选目标站。"""
@@ -286,10 +306,12 @@ def case_ref_to_client(rp):
 
 
 SCENES = [
-    ("判页专场(12 张真帧，含提示层优先)", [c[0] for c in PAGE_CASES], case_pages),
+    ("判页专场(真帧，含提示层优先)", [c[0] for c in PAGE_CASES if (SHOTS_DIR / c[0]).is_file()],
+     case_pages),
+    ("列表页淡入中途(12-25 实帧)仍能进站", [FADEIN, LIST0, STN_END], case_list_fadein, {0: 2.0}),
     ("导航: 首页→关卡→BOSS列表→站内", ["_guildtest_home.png", STAGE_PAGE, LIST0, STN_END], case_nav),
     ("已在别站: 先返回列表再选站", [STN_CYG, LIST0, STN_END], case_nav_from_other_station),
-    ("次数用尽: 提示层确认关闭后跳过本站", [LIST0, STN_END, PRM_PEG, LIST0, STN_END], case_no_attempts),
+    ("次数用尽: 提示层确认关闭后跳过本站", [LIST0, STN_END, PRM_REF, LIST0, STN_END], case_no_attempts),
     ("局内状态机: 技能→复活→装备UP→结算", [IDLE, REVIVE, EQUIPUP, RESULT, STN_END, STN_END, STN_END],
      case_fight_flow),
     ("局内技能周期性补点(不只是一次)", [IDLE845], case_skill_periodic),
